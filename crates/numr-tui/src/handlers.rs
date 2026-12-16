@@ -23,13 +23,20 @@ pub fn handle_save(app: &mut App) -> Result<(), String> {
 }
 
 /// Handle quit command
-/// Returns QuitResult indicating whether to exit, show confirmation, or continue
-pub fn handle_quit(app: &App) -> QuitResult {
-    if app.is_dirty() {
-        QuitResult::ShowConfirmation
-    } else {
-        QuitResult::Exit
+/// Returns QuitResult indicating whether to exit, show confirmation, or continue.
+/// With `autosave_on_quit`, a modified document is saved and the app exits;
+/// if that save fails the confirmation dialog is shown so nothing is lost.
+pub fn handle_quit(app: &mut App) -> QuitResult {
+    if !app.is_dirty() {
+        return QuitResult::Exit;
     }
+    if app.autosave_on_quit() {
+        match handle_save(app) {
+            Ok(()) => return QuitResult::Exit,
+            Err(error) => app.set_status(&error),
+        }
+    }
+    QuitResult::ShowConfirmation
 }
 
 /// Handle quit confirmation dialog response
@@ -248,10 +255,13 @@ mod tests {
     #[test]
     fn quit_flow_preserves_unsaved_documents_until_the_user_decides() {
         let mut app = App::default();
-        assert!(matches!(handle_quit(&app), QuitResult::Exit));
+        assert!(matches!(handle_quit(&mut app), QuitResult::Exit));
 
         app.insert_char('1');
-        assert!(matches!(handle_quit(&app), QuitResult::ShowConfirmation));
+        assert!(matches!(
+            handle_quit(&mut app),
+            QuitResult::ShowConfirmation
+        ));
 
         app.show_quit_confirmation = true;
         assert!(matches!(
@@ -276,6 +286,48 @@ mod tests {
             handle_quit_confirmation(crossterm::event::KeyCode::Char('n'), &mut app),
             QuitConfirmResult::ExitWithoutSave
         ));
+    }
+
+    #[test]
+    fn autosave_on_quit_saves_and_exits_without_confirmation() {
+        let dir = std::env::temp_dir().join(format!(
+            "numr-autosave-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.numr");
+
+        let mut app = App::new(Some(path.clone()), crate::config::Config::default());
+        app.set_autosave_on_quit_for_test(true);
+        app.insert_char('1');
+        assert!(app.is_dirty());
+
+        assert!(matches!(handle_quit(&mut app), QuitResult::Exit));
+        assert!(!app.is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim_end(), "1");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_on_quit_falls_back_to_confirmation_when_save_fails() {
+        let mut app = App::default();
+        app.set_autosave_on_quit_for_test(true);
+        app.insert_char('1');
+
+        assert!(matches!(
+            handle_quit(&mut app),
+            QuitResult::ShowConfirmation
+        ));
+        assert!(app.is_dirty());
+        assert!(app
+            .status_message
+            .as_deref()
+            .is_some_and(|message| message.starts_with("Save failed:")));
     }
 
     #[test]

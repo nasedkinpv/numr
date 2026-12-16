@@ -98,6 +98,7 @@ wrap_mode = false
 show_line_numbers = false
 show_header = false
 # decimals = 4          # Optional display precision, 0–28 decimal places
+# autosave_on_quit = true  # Save on quit instead of asking (TUI only)
 
 [files]
 default_path = "~/Documents/calculations.numr"
@@ -112,6 +113,10 @@ coingecko_api_key = "your-key-here"
 ```
 
 The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs, fallback, keys); the `[files]` section is TUI-only. CoinGecko API key header (demo vs pro) is selected automatically based on the URL host.
+
+### Saving on quit
+
+By default the TUI asks whether to save when you quit with unsaved changes. Set `[preferences] autosave_on_quit = true` to save the document and quit without the prompt, so the next launch reopens your calculations. If that save fails, the prompt appears as usual so nothing is lost. Clearing the document with `Ctrl+n` and then quitting saves the empty document.
 
 ### Display precision
 

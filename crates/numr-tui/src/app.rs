@@ -809,6 +809,16 @@ impl App {
         self.document.save()
     }
 
+    /// Whether quitting saves a modified document instead of asking.
+    pub fn autosave_on_quit(&self) -> bool {
+        self.config.preferences.autosave_on_quit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_autosave_on_quit_for_test(&mut self, enabled: bool) {
+        self.config.preferences.autosave_on_quit = enabled;
+    }
+
     /// Save current preferences to config file
     fn save_config(&mut self) {
         self.config.preferences.keybinding_mode = self.keybinding_mode;
