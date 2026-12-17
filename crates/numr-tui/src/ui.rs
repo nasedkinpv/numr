@@ -14,7 +14,7 @@ use crate::app::{App, InputMode, KeybindingMode};
 use crate::line_layout::{
     highlight_line, marked_line, take_marker_cells, wrapped_result_row, LineMarkers,
 };
-use crate::popups::{draw_help_popup, draw_quit_popup};
+use crate::popups::{draw_help_popup, draw_picker_popup, draw_quit_popup};
 use crate::theme as palette;
 
 #[cfg(test)]
@@ -139,6 +139,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     if app.show_help {
         draw_help_popup(frame, area, app.help_scroll, app.keybinding_mode);
+    }
+
+    if let Some(picker) = &app.picker {
+        draw_picker_popup(frame, area, picker, app.path());
     }
 
     if app.show_quit_confirmation {
@@ -476,6 +480,10 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
     // Unsaved indicator: a subtle dot after mode
     if app.is_dirty() {
         left.push(" •".fg(palette::NUMBER));
+    }
+
+    if let Some(name) = app.document_name() {
+        left.push(format!(" {name}").fg(palette::ACCENT));
     }
 
     // Right part: keybindings (different for each mode)

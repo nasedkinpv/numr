@@ -1,6 +1,7 @@
 //! Application state and logic
 
 use crate::config::Config;
+use crate::library::{self, Picker, PickerMode};
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value};
@@ -188,6 +189,26 @@ impl Document {
             self.dirty = false;
         }
         Ok(())
+    }
+
+    /// Switch to another file; a missing file opens as an empty document.
+    /// On a load error the previous path is kept, so nothing can overwrite the
+    /// unreadable file.
+    pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        let exists = path.exists();
+        let previous = self.path.replace(path);
+        if exists {
+            let result = self.load();
+            if result.is_err() {
+                self.path = previous;
+            }
+            result
+        } else {
+            self.lines = vec![String::new()];
+            self.refresh_results();
+            self.dirty = false;
+            Ok(())
+        }
     }
 
     pub fn save(&mut self) -> io::Result<()> {
@@ -737,6 +758,10 @@ pub struct App {
     pub show_header: bool,
     pub show_quit_confirmation: bool,
     load_failed: bool,
+    /// Documents popup (Ctrl+O), when open
+    pub picker: Option<Picker>,
+    /// The document numr started with, pinned first in the picker
+    start_path: Option<PathBuf>,
     config: Config,
 }
 
@@ -753,6 +778,7 @@ impl App {
         let debug_mode = config.preferences.debug_mode;
 
         let mut app = Self {
+            start_path: path.clone(),
             document: Document::new(path),
             config,
             keybinding_mode,
@@ -794,6 +820,288 @@ impl App {
 
     pub fn lines(&self) -> &[String] {
         self.document.lines()
+    }
+
+    /// Name of the open document, shown in the footer when it is not the start one.
+    pub fn document_name(&self) -> Option<&str> {
+        let path = self.document.path()?;
+        if Some(path) == self.start_path.as_deref() {
+            return None;
+        }
+        path.file_stem().and_then(|stem| stem.to_str())
+    }
+
+    /// First line, or the empty line after the content with `open_at_end`.
+    fn place_cursor_after_open(&mut self) {
+        self.view.move_to_first_line(&self.document, self.wrap_mode);
+        if self.config.preferences.open_at_end {
+            self.move_to_last_line();
+        }
+    }
+
+    /// Open the documents popup listing `~/.config/numr/docs`.
+    pub fn open_picker(&mut self) {
+        match library::docs_dir() {
+            Some(dir) => self.open_picker_in(dir),
+            None => self.set_status("No folder for documents"),
+        }
+    }
+
+    pub(crate) fn open_picker_in(&mut self, dir: PathBuf) {
+        let mut picker = Picker::new(dir, self.start_path.clone());
+        self.fill_picker_totals(&mut picker);
+        self.picker = Some(picker);
+    }
+
+    fn fill_picker_totals(&self, picker: &mut Picker) {
+        let mut engine = Engine::new();
+        let _ = engine.load_rates_from_cache();
+        let options = self.document.display_options;
+        picker.totals = picker
+            .entries
+            .iter()
+            .map(|entry| {
+                fs::read_to_string(&entry.path)
+                    .map(|content| {
+                        engine
+                            .evaluate_document(&content)
+                            .totals
+                            .iter()
+                            .map(|value| value.format_with_options(options))
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+    }
+
+    fn reload_picker(&mut self) {
+        if let Some(mut picker) = self.picker.take() {
+            picker.reload();
+            self.fill_picker_totals(&mut picker);
+            self.picker = Some(picker);
+        }
+    }
+
+    fn picker_message(&mut self, message: impl Into<String>) {
+        if let Some(picker) = &mut self.picker {
+            picker.message = Some(message.into());
+        }
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker = None;
+    }
+
+    /// Save or refuse before leaving a modified document. Returns false to stay.
+    fn leave_document(&mut self) -> bool {
+        if !self.is_dirty() {
+            return true;
+        }
+        if !self.autosave_on_quit() {
+            self.picker_message("Unsaved changes: press Esc, then Ctrl+S to save");
+            return false;
+        }
+        match self.save() {
+            Ok(()) => true,
+            Err(error) => {
+                self.picker_message(format!("Save failed: {error}"));
+                false
+            }
+        }
+    }
+
+    fn switch_to(&mut self, path: PathBuf) {
+        if self.document.path() == Some(path.as_path()) {
+            self.close_picker();
+            return;
+        }
+        if !self.leave_document() {
+            return;
+        }
+        if let Err(error) = self.document.open(path) {
+            self.picker_message(format!("Open failed: {error}"));
+            return;
+        }
+        // The file that failed to load, if any, is no longer the open one.
+        self.load_failed = false;
+        self.close_picker();
+        self.place_cursor_after_open();
+        let name = self.document_name().unwrap_or("default").to_string();
+        self.set_status(&format!("Opened {name}"));
+    }
+
+    /// Enter in the picker: open the selected document, or create one named as the filter.
+    pub fn picker_confirm(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        match picker.mode.clone() {
+            PickerMode::Browse => match picker.selected_entry() {
+                Some(entry) => self.switch_to(entry.path.clone()),
+                None => self.picker_new(),
+            },
+            PickerMode::SaveAs => self.picker_save_as(),
+            PickerMode::Rename { from } => self.picker_rename(from),
+        }
+    }
+
+    /// Create a new empty document named as the filter text and open it.
+    pub fn picker_new(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        let name = match library::validate_name(&picker.query) {
+            Ok(name) => name,
+            Err(message) => return self.picker_message(message),
+        };
+        let path = library::path_for(&picker.dir, &name);
+        if path.exists() {
+            return self.picker_message(format!("{name} already exists"));
+        }
+        if let Some(parent) = path.parent() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                return self.picker_message(format!("Create failed: {error}"));
+            }
+        }
+        if !self.leave_document() {
+            return;
+        }
+        self.document.dirty = false;
+        self.switch_to(path);
+        if let Err(error) = self.save() {
+            self.set_status(&format!("Save failed: {error}"));
+        }
+    }
+
+    /// Ctrl+S in the picker: ask for a name to save the current document under.
+    pub fn picker_start_save_as(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            picker.input = picker.query.clone();
+            picker.mode = PickerMode::SaveAs;
+            picker.message = None;
+        }
+    }
+
+    /// Ctrl+R in the picker: ask for the new name of the selected document.
+    pub fn picker_start_rename(&mut self) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Some(entry) = picker.selected_entry().cloned() else {
+            return;
+        };
+        if entry.is_start {
+            picker.message = Some("The start document cannot be renamed".to_string());
+            return;
+        }
+        picker.input = entry.name;
+        picker.mode = PickerMode::Rename { from: entry.path };
+        picker.message = None;
+    }
+
+    fn picker_save_as(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        let name = match library::validate_name(&picker.input) {
+            Ok(name) => name,
+            Err(message) => return self.picker_message(message),
+        };
+        let path = library::path_for(&picker.dir, &name);
+        if path.exists() {
+            return self.picker_message(format!("{name} already exists"));
+        }
+        if let Some(parent) = path.parent() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                return self.picker_message(format!("Create failed: {error}"));
+            }
+        }
+        let previous = self.document.path.replace(path);
+        if let Err(error) = self.save() {
+            self.document.path = previous;
+            return self.picker_message(format!("Save failed: {error}"));
+        }
+        self.close_picker();
+        self.set_status(&format!("Saved as {name}"));
+    }
+
+    fn picker_rename(&mut self, from: PathBuf) {
+        let Some(picker) = &self.picker else { return };
+        let name = match library::validate_name(&picker.input) {
+            Ok(name) => name,
+            Err(message) => return self.picker_message(message),
+        };
+        let to = library::path_for(&picker.dir, &name);
+        if to != from {
+            if let Err(error) = library::rename(&from, &to) {
+                return self.picker_message(format!("Rename failed: {error}"));
+            }
+            if self.document.path() == Some(from.as_path()) {
+                self.document.path = Some(to);
+            }
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.mode = PickerMode::Browse;
+            picker.query.clear();
+            picker.message = Some(format!("Renamed to {name}"));
+        }
+        self.reload_picker();
+    }
+
+    /// Ctrl+D in the picker: delete the selected document at once.
+    pub fn picker_delete(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        let Some(entry) = picker.selected_entry().cloned() else {
+            return;
+        };
+        if entry.is_start {
+            return self.picker_message("The start document cannot be deleted");
+        }
+        if let Err(error) = library::delete(&entry.path) {
+            return self.picker_message(format!("Delete failed: {error}"));
+        }
+        if self.document.path() == Some(entry.path.as_path()) {
+            // The open document is gone: go back to the start document without saving it.
+            self.document.dirty = false;
+            if let Some(start) = self.start_path.clone() {
+                if let Err(error) = self.document.open(start) {
+                    self.load_failed = true;
+                    self.set_status(&format!("Open failed: {error}"));
+                }
+                self.place_cursor_after_open();
+            }
+        }
+        self.reload_picker();
+        self.picker_message(format!("Deleted {}", entry.name));
+    }
+
+    /// Picker cancel: leave a rename or save-as prompt, or close the popup.
+    pub fn picker_cancel(&mut self) {
+        match &mut self.picker {
+            Some(picker) if picker.mode != PickerMode::Browse => {
+                picker.mode = PickerMode::Browse;
+                picker.message = None;
+            }
+            _ => self.close_picker(),
+        }
+    }
+
+    pub fn picker_type(&mut self, c: char) {
+        if let Some(picker) = &mut self.picker {
+            picker.field_mut().push(c);
+            picker.message = None;
+            picker.selected = 0;
+        }
+    }
+
+    pub fn picker_backspace(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            picker.field_mut().pop();
+            picker.message = None;
+            picker.clamp_selection();
+        }
+    }
+
+    pub fn picker_move(&mut self, delta: isize) {
+        if let Some(picker) = &mut self.picker {
+            picker.move_selection(delta);
+        }
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -1252,6 +1560,8 @@ impl Default for App {
             show_header: false,
             show_quit_confirmation: false,
             load_failed: false,
+            picker: None,
+            start_path: None,
             config: Config::default(),
         }
     }
@@ -1540,6 +1850,94 @@ mod tests {
     fn test_default_app_starts_clean() {
         let app = App::default();
         assert!(!app.is_dirty());
+    }
+
+    #[test]
+    fn picker_saves_as_renames_opens_and_deletes_documents() {
+        let directory = temporary_directory("picker");
+        let docs = directory.join("docs");
+        let start = directory.join("default.numr");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&start, "10 eur\n").unwrap();
+
+        let mut config = Config::default();
+        config.preferences.open_at_end = true;
+        let mut app = App::new(Some(start.clone()), config);
+        app.set_autosave_on_quit_for_test(true);
+        app.insert_char('+');
+        app.insert_char('1');
+
+        // Save as "budget": the current document moves to docs/budget.numr.
+        app.open_picker_in(docs.clone());
+        app.picker_start_save_as();
+        for c in "budget".chars() {
+            app.picker_type(c);
+        }
+        app.picker_confirm();
+        assert!(app.picker.is_none());
+        assert_eq!(app.document_name(), Some("budget"));
+        assert_eq!(
+            fs::read_to_string(docs.join("budget.numr")).unwrap(),
+            "10 eur\n+1\n"
+        );
+        assert_eq!(fs::read_to_string(&start).unwrap(), "10 eur\n");
+
+        // Rename it while it is open.
+        app.open_picker_in(docs.clone());
+        app.picker_type('b');
+        app.picker_type('u');
+        app.picker_start_rename();
+        for _ in 0.."budget".len() {
+            app.picker_backspace();
+        }
+        for c in "spese".chars() {
+            app.picker_type(c);
+        }
+        app.picker_confirm();
+        assert!(docs.join("spese.numr").exists());
+        assert!(!docs.join("budget.numr").exists());
+        assert_eq!(app.document_name(), Some("spese"));
+
+        // The start document cannot be deleted; the open one can.
+        app.picker_cancel();
+        app.open_picker_in(docs.clone());
+        let picker = app.picker.as_ref().unwrap();
+        assert!(picker.entries[0].is_start);
+        app.picker_delete();
+        assert!(start.exists());
+        app.picker_move(1);
+        app.picker_delete();
+        assert!(!docs.join("spese.numr").exists());
+        assert_eq!(app.path(), Some(start.as_path()));
+        assert_eq!(app.lines(), ["10 eur", ""]);
+
+        // Enter on an unknown name creates and opens a new document.
+        for c in "viaggio".chars() {
+            app.picker_type(c);
+        }
+        app.picker_confirm();
+        assert_eq!(app.document_name(), Some("viaggio"));
+        assert!(docs.join("viaggio.numr").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn picker_refuses_to_leave_unsaved_changes_without_autosave() {
+        let directory = temporary_directory("picker-unsaved");
+        let docs = directory.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("other.numr"), "1\n").unwrap();
+        let start = directory.join("default.numr");
+
+        let mut app = App::new(Some(start.clone()), Config::default());
+        app.set_autosave_on_quit_for_test(false);
+        app.insert_char('5');
+        app.open_picker_in(docs);
+        app.picker_move(1);
+        app.picker_confirm();
+        assert_eq!(app.path(), Some(start.as_path()));
+        assert!(app.picker.as_ref().unwrap().message.is_some());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
