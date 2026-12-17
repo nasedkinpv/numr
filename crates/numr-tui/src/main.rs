@@ -186,8 +186,8 @@ fn main() -> io::Result<()> {
         app.set_status(&warning);
     }
 
+    // Rates are fetched by the event loop as soon as the document names a currency.
     let rate_fetcher = RateFetcher::new();
-    rate_fetcher.request(&mut app);
 
     let run_result = run_app(terminal.terminal_mut(), &mut app, &rate_fetcher);
     let restore_result = terminal.restore();
@@ -206,6 +206,10 @@ fn run_app(
     loop {
         needs_redraw |= app.clear_status_if_expired();
         needs_redraw |= rate_fetcher.try_complete(app);
+        if app.rates_refresh_due() {
+            rate_fetcher.request(app);
+            needs_redraw = true;
+        }
 
         if needs_redraw {
             let terminal_size = terminal.size()?;

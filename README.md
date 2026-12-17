@@ -164,7 +164,7 @@ See [example.numr](example.numr) for a complete, executable tour of arithmetic, 
 
 ## Configuration
 
-Native settings, `default.numr`, and the shared 1-hour rate cache live in the OS config directory. Set `[preferences] decimals` in `config.toml` for display-only precision; web settings are separate. See the [user guide](docs/user-guide.md#configuration) for paths, the full config example, precision semantics, and each frontend's cache/network policy.
+Native settings, `default.numr`, and the shared 5-minute rate cache live in the OS config directory. Set `[preferences] decimals` in `config.toml` for display-only precision; web settings are separate. See the [user guide](docs/user-guide.md#configuration) for paths, the full config example, precision semantics, and each frontend's cache/network policy.
 
 ## Architecture
 
