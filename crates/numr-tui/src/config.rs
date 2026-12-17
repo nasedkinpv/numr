@@ -39,6 +39,9 @@ pub struct Preferences {
     pub show_line_numbers: bool,
     pub show_header: bool,
     pub debug_mode: bool,
+    /// Save a modified document on quit instead of asking for confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autosave_on_quit: bool,
 }
 
 /// File path configuration
@@ -183,6 +186,7 @@ mod tests {
                 show_header: true,
                 debug_mode: true,
                 decimals: Some(DecimalPlaces::new(4).unwrap()),
+                autosave_on_quit: true,
             },
             files: FilesConfig {
                 default_path: Some("~/custom/path.numr".to_string()),
@@ -240,6 +244,7 @@ wrap_mode = true
         assert!(!config.preferences.show_line_numbers);
         assert!(!config.preferences.show_header);
         assert!(!config.preferences.debug_mode);
+        assert!(!config.preferences.autosave_on_quit);
 
         // Files defaults
         assert!(config.files.default_path.is_none());
