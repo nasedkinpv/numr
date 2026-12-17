@@ -116,7 +116,7 @@ The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs,
 
 ### Saving on quit
 
-By default the TUI asks whether to save when you quit with unsaved changes. Set `[preferences] autosave_on_quit = true` to save the document and quit without the prompt, so the next launch reopens your calculations. If that save fails, the prompt appears as usual so nothing is lost. Clearing the document with `Ctrl+n` and then quitting saves the empty document.
+By default the TUI asks whether to save when you quit with unsaved changes. Set `[preferences] autosave_on_quit = true` to save the document and quit without the prompt, so the next launch reopens your calculations. If saving fails or the original file could not be loaded, the TUI asks before quitting. As with manual saves, avoid editing the same file in another program at the same time. Clearing the document with `Ctrl+n` and then quitting saves the empty document.
 
 ### Display precision
 

@@ -720,6 +720,7 @@ pub struct App {
     pub show_line_numbers: bool,
     pub show_header: bool,
     pub show_quit_confirmation: bool,
+    load_failed: bool,
     config: Config,
 }
 
@@ -757,10 +758,13 @@ impl App {
         }
 
         if let Some(path) = app.document.path() {
-            if path.exists() {
-                if let Err(_e) = app.load() {
-                    app.set_status("Load failed");
-                }
+            // Only a missing destination is new. A dangling symlink or an
+            // inaccessible file must not be silently replaced on quit.
+            let new_file =
+                fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            if !new_file && app.load().is_err() {
+                app.load_failed = true;
+                app.set_status("Load failed");
             }
         }
         app
@@ -806,12 +810,14 @@ impl App {
 
     /// Save lines to the file
     pub fn save(&mut self) -> io::Result<()> {
-        self.document.save()
+        self.document.save()?;
+        self.load_failed = false;
+        Ok(())
     }
 
     /// Whether quitting saves a modified document instead of asking.
     pub fn autosave_on_quit(&self) -> bool {
-        self.config.preferences.autosave_on_quit
+        self.config.preferences.autosave_on_quit && !self.load_failed
     }
 
     #[cfg(test)]
@@ -1223,6 +1229,7 @@ impl Default for App {
             show_line_numbers: false,
             show_header: false,
             show_quit_confirmation: false,
+            load_failed: false,
             config: Config::default(),
         }
     }
@@ -1254,6 +1261,26 @@ mod tests {
             "numr-document-{test_name}-{}-{nonce}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn failed_load_requires_confirmation_even_with_autosave() {
+        let path = temporary_directory("unreadable");
+        let original = b"\xfforiginal";
+        fs::write(&path, original).unwrap();
+        let mut config = Config::default();
+        config.preferences.autosave_on_quit = true;
+        let mut app = App::new(Some(path.clone()), config);
+        app.insert_char('7');
+        assert!(matches!(
+            crate::handlers::handle_quit(&mut app),
+            crate::handlers::QuitResult::ShowConfirmation
+        ));
+        assert!(app.is_dirty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        app.save().unwrap();
+        assert!(app.autosave_on_quit());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
