@@ -130,10 +130,10 @@ Web integrations can set presentation precision with `WasmEngine.set_decimal_pla
 
 ### Exchange rates
 
-Native adapters explicitly load and share `rates.json` in the config directory, with a 1-hour expiry and atomic cache replacement:
+Native adapters explicitly load and share `rates.json` in the config directory, with a 1-hour expiry and atomic cache replacement. A cache written before a currency was added to numr is treated as missing, so new currencies get live rates right away. Rates are fetched only for documents that name a currency outside comments; plain math never touches the network. Fiat rates are refreshed after an hour; when a document names a cryptocurrency, rates are refreshed after 10 minutes:
 
-- **TUI**: Loads the cache and starts a background refresh without blocking the event loop.
-- **CLI/REPL**: Loads the cache, then fetches only if no usable cached rates exist.
+- **TUI**: Loads the cache; while the document names a currency and the rates are too old for it, refreshes them in the background without blocking the event loop, retrying failures after a minute. The footer shows the age of the rates (`rates 3m ago`); `Ctrl+r` still refreshes on demand.
+- **CLI/REPL**: Loads the cache, then fetches right before the first input that names a currency when the cached rates are too old for it; a long REPL session refreshes them the same way.
 - **JSON-RPC server**: Loads the cache at startup; network access occurs only through `reload_rates`.
 
 Without usable cached or fetched rates, the engine uses built-in defaults, not live rates. `Engine::new()` itself performs no filesystem or network I/O; web integrations supply rates separately.

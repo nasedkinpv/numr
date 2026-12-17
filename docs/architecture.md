@@ -85,7 +85,7 @@ The evaluator uses checked Decimal operations on user-controlled paths so invali
 
 ### `numr-cli`
 
-`numr-cli` adapts the core to one-shot expressions, files, stdin, a REPL, and a JSON-RPC server. It explicitly loads the filesystem rate cache. Ordinary CLI modes fetch rates only when no usable cache exists; server mode remains offline until a client calls `reload_rates`.
+`numr-cli` adapts the core to one-shot expressions, files, stdin, a REPL, and a JSON-RPC server. It explicitly loads the filesystem rate cache. Ordinary CLI modes fetch rates lazily, right before the first input that names a currency, when the shared refresh policy finds the cached rates too old for it; server mode remains offline until a client calls `reload_rates`.
 
 The JSON-RPC parser/validator/dispatcher is independent of stdin/stdout, which keeps protocol tests on the same path as production. See [json-rpc.md](json-rpc.md) for the wire contract.
 
@@ -99,7 +99,9 @@ Documents and configuration use same-directory atomic replacement after flushing
 
 Wrapped layout delegates measurement to Ratatui `Paragraph`. Results anchor to the final wrapped row of the executable expression; comments have their own wrap boundary and cannot move the result. Cursor placement alone uses private cell metadata because it must resolve grapheme and terminal-cell positions.
 
-Rate refreshes use one long-lived background thread with one current-thread Tokio runtime. Requests are coalesced while a fetch is active, so repeated refresh input does not create overlapping runtimes or HTTP work.
+Rate refreshes use one long-lived background thread with one current-thread Tokio runtime. Requests are coalesced while a fetch is active, so repeated refresh input does not create overlapping runtimes or HTTP work. The event loop requests a refresh on its own when the refresh policy finds the rates too old for the currencies the document names; its wakeup timer follows the policy and also advances the footer's rate-age label.
+
+The native adapters share `numr_core::refresh::RefreshPolicy`, a pure policy with no clock, I/O, or engine state: given the kinds of rates a document needs (`RateNeeds`, from `numr_editor::rate_needs`), the age of the loaded rates, and the time since the last failure, it answers whether a fetch is due and when to check again. Fiat and crypto have separate maximum ages (1 hour and 10 minutes); scheduling and fetching stay in the adapters.
 
 ### `numr-web`
 

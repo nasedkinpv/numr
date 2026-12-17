@@ -28,6 +28,7 @@
 
 use numr_core::{
     catalog::{is_builtin_function, ANSWER_ALIASES, KEYWORDS, MATH_CONSTANTS},
+    refresh::RateNeeds,
     types::unit::{all_aliases, all_symbols},
     Currency,
 };
@@ -91,6 +92,29 @@ fn is_currency_symbol(c: char) -> bool {
 /// Check if a word is a unit
 fn is_unit_word(word: &str) -> bool {
     UNIT_WORDS.contains(&word.to_lowercase())
+}
+
+/// Which kinds of exchange rates `text` needs: the fiat and crypto currencies
+/// it names outside comments. Adapters use it to fetch rates only for
+/// documents that need them; the refresh policy decides when.
+pub fn rate_needs(text: &str) -> RateNeeds {
+    let mut needs = RateNeeds::NONE;
+    for line in text.lines() {
+        for token in tokenize(line) {
+            if token.token_type != TokenType::Currency {
+                continue;
+            }
+            match Currency::parse(&token.text) {
+                Some(currency) if currency.is_crypto() => needs.crypto = true,
+                Some(_) => needs.fiat = true,
+                None => {}
+            }
+            if needs.fiat && needs.crypto {
+                return needs;
+            }
+        }
+    }
+    needs
 }
 
 /// Tokenize input and apply syntax highlighting
@@ -492,5 +516,24 @@ mod tests {
         assert!(has_token(&tokens, "10", TokenType::Number));
         assert!(has_token(&tokens, "usd", TokenType::Currency));
         assert!(has_token(&tokens, "here", TokenType::Text));
+    }
+
+    #[test]
+    fn rate_needs_tell_fiat_from_crypto_and_ignore_comments() {
+        let fiat = RateNeeds {
+            fiat: true,
+            crypto: false,
+        };
+        assert_eq!(rate_needs("2 + 2\n100 usd in eur"), fiat);
+        assert_eq!(rate_needs("€50"), fiat);
+        assert_eq!(
+            rate_needs("1 btc in usd"),
+            RateNeeds {
+                fiat: true,
+                crypto: true
+            }
+        );
+        assert_eq!(rate_needs("2 + 2\n5 km in miles"), RateNeeds::NONE);
+        assert_eq!(rate_needs("# price in btc\n10 * 3"), RateNeeds::NONE);
     }
 }
