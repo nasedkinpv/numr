@@ -69,13 +69,6 @@ static CURRENCY_SYMBOLS: LazyLock<HashSet<char>> = LazyLock::new(|| {
         .collect()
 });
 
-static CURRENCY_WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    Currency::all_aliases()
-        .map(|s| s.to_lowercase())
-        .chain(Currency::all_codes().map(|s| s.to_lowercase()))
-        .collect()
-});
-
 static UNIT_WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     all_aliases()
         .map(|s| s.to_lowercase())
@@ -193,9 +186,13 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     .any(|alias| alias.eq_ignore_ascii_case(&word))
             {
                 TokenType::Variable
-            } else if UNIT_WORDS.contains(&lower) {
+            } else if UNIT_WORDS.contains(&lower)
+                && !(word.chars().all(|c| !c.is_lowercase()) && Currency::parse(&word).is_some())
+            {
+                // Uppercase-only currency codes (`CUP`) win over units, as in the parser.
                 TokenType::Unit
-            } else if CURRENCY_WORDS.contains(&lower) {
+            } else if Currency::parse(&word).is_some() {
+                // The registry can grow at runtime with configured cryptocurrencies.
                 TokenType::Currency
             } else if assignment_var == Some(word.as_str()) {
                 // Variable being defined
@@ -301,6 +298,16 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_codes_highlight_only_in_uppercase() {
+        let tokens = tokenize("2 CUP + 500 THB");
+        assert!(has_token(&tokens, "CUP", TokenType::Currency));
+        assert!(has_token(&tokens, "THB", TokenType::Currency));
+        let tokens = tokenize("2 cup + 1 thb");
+        assert!(has_token(&tokens, "cup", TokenType::Unit));
+        assert!(!has_token(&tokens, "thb", TokenType::Currency));
+    }
 
     /// Helper to find a token by text
     fn find_token<'a>(tokens: &'a [Token], text: &str) -> Option<&'a Token> {

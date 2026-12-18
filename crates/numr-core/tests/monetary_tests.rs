@@ -162,16 +162,42 @@ fn test_rub_and_ils_currencies() {
 }
 
 #[test]
-fn test_all_currencies_have_default_rates() {
+fn test_all_builtin_currencies_have_default_rates() {
     let mut engine = Engine::new();
 
-    for currency in currency_catalog() {
+    for currency in numr_core::CURRENCIES {
         let expression = format!("1 {} in USD", currency.code);
         assert!(
             engine.eval(&expression).as_decimal().is_some(),
             "{expression}"
         );
     }
+}
+
+#[test]
+fn iso_currencies_convert_once_live_rates_are_applied() {
+    let mut engine = Engine::new();
+    // ISO codes without a built-in entry have no default rate.
+    assert!(engine.eval("100 THB in USD").as_decimal().is_none());
+    assert!(currency_catalog()
+        .iter()
+        .any(|currency| currency.code == "THB"));
+
+    let rates = std::collections::HashMap::from([("THB".to_string(), d("40"))]);
+    engine.apply_raw_rates(&rates).unwrap();
+    assert_eq!(engine.eval("400 THB in USD").as_decimal(), Some(d("10")));
+    assert_eq!(engine.eval("10 USD in THB").to_string(), "THB400.00");
+    // Lowercase ISO codes keep their old meaning (here: an unknown variable).
+    assert!(engine.eval("1 thb in USD").as_decimal().is_none());
+    // `cup` stays the volume unit; `CUP` is the Cuban peso.
+    assert!(matches!(
+        engine.eval("2 cup"),
+        numr_core::Value::WithCompoundUnit { .. }
+    ));
+    assert!(matches!(
+        engine.eval("2 CUP"),
+        numr_core::Value::Currency { .. }
+    ));
 }
 
 #[test]

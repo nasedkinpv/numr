@@ -220,6 +220,7 @@ impl<'a> JsonRpcHandler<'a> {
             Settings {
                 display: display_options,
                 fetch: FetchConfig::default(),
+                crypto: Default::default(),
             },
         )
     }

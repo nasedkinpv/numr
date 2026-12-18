@@ -110,6 +110,9 @@ crypto_rates_url = "https://api.coingecko.com/api/v3/simple/price"
 
 [api.keys]
 coingecko_api_key = "your-key-here"
+
+[crypto]                   # Optional extra coins: code = CoinGecko id; see "Currencies"
+# HYPE = "hyperliquid"
 ```
 
 The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs, fallback, keys); the `[files]` section is TUI-only. CoinGecko API key header (demo vs pro) is selected automatically based on the URL host.
@@ -127,6 +130,22 @@ Explicit precision applies to numbers, percentages, units, and currencies; binar
 By contrast, `round(x, n)` changes the value, rounding to 0–28 decimal places with midpoint-to-even rounding; `round(x)` rounds to an integer.
 
 Web integrations can set presentation precision with `WasmEngine.set_decimal_places(4)` and reset it with `WasmEngine.set_decimal_places(undefined)`. They do not read native config; the separate web frontend owns its settings and persistence.
+
+### Currencies
+
+Built-in currencies (see the README table) accept their symbol, code, and aliases in any case: `$100`, `100 usd`, `100 dollars`.
+
+**Other fiat currencies.** Every other ISO 4217 code for which the fiat source publishes a rate works too, written in **uppercase** only: `500 THB in EUR`, `1000 HUF`. Lowercase spellings keep their usual meaning, so `2 cup` is still a volume while `2 CUP` is the Cuban peso, and words like `all`, `top` or `try` are not treated as currencies. These currencies have no built-in default rate: they convert once live rates are loaded.
+
+**Extra cryptocurrencies.** Add any coin listed on CoinGecko under `[crypto]`, mapping the code you want to type to the coin's CoinGecko API id (shown as "API ID" on the coin's CoinGecko page):
+
+```toml
+[crypto]
+HYPE = "hyperliquid"
+XEQM = { id = "xeqm-labs", aliases = ["exiom"] }
+```
+
+The uppercase code always works (`10 HYPE in EUR`). Its lowercase form and any `aliases` work as well unless they already mean something else (a unit, keyword, function, constant, or another currency): those are skipped with a warning, and you write the code in uppercase instead. An entry whose code already names a currency, or whose id is malformed, is ignored with a warning. Prices come from CoinGecko together with the built-in coins. The TUI, `numr-cli`, and the JSON-RPC server read the section; web integrations can call `WasmEngine.register_crypto(code, id, aliasesJson)`.
 
 ### Exchange rates
 

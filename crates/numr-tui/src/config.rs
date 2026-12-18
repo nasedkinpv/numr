@@ -1,8 +1,11 @@
 //! Configuration file handling for numr TUI
 
 use directories::ProjectDirs;
-use numr_core::{DecimalPlaces, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL};
+use numr_core::{
+    CryptoConfig, DecimalPlaces, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -16,6 +19,9 @@ pub struct Config {
     pub preferences: Preferences,
     pub files: FilesConfig,
     pub api: ApiConfig,
+    /// Extra cryptocurrencies: code -> CoinGecko id
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub crypto: BTreeMap<String, CryptoConfig>,
 }
 
 /// Keybinding mode for the editor
@@ -199,9 +205,23 @@ mod tests {
                     coingecko_api_key: Some("test-key".to_string()),
                 },
             },
+            crypto: BTreeMap::from([
+                (
+                    "HYPE".to_string(),
+                    CryptoConfig::Id("hyperliquid".to_string()),
+                ),
+                (
+                    "XEQM".to_string(),
+                    CryptoConfig::Table {
+                        id: "xeqm-labs".to_string(),
+                        aliases: vec!["exiom".to_string()],
+                    },
+                ),
+            ]),
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
+        assert!(toml_str.contains("[crypto]"), "{toml_str}");
         let parsed: Config = toml::from_str(&toml_str).unwrap();
         assert_eq!(config, parsed);
     }
