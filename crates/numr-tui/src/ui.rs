@@ -30,7 +30,7 @@ use numr_editor::TokenType;
 const MAX_RESULT_WIDTH: u16 = 40;
 
 /// Estimated width of hints section for layout calculations
-const HINTS_WIDTH_ESTIMATE: u16 = 45;
+const HINTS_WIDTH_ESTIMATE: u16 = 53;
 
 fn result_column_width(app: &App, area: Rect) -> u16 {
     let content_width = app.max_result_width().max(8);
@@ -503,12 +503,16 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
             }
             right.push("^s".fg(palette::ACCENT));
             right.push(" save ".dim());
+            right.push("^o".fg(palette::ACCENT));
+            right.push(" docs ".dim());
         }
         KeybindingMode::Standard => {
             right.push("F1".fg(palette::ACCENT));
             right.push(" help ".dim());
             right.push("^s".fg(palette::ACCENT));
             right.push(" save ".dim());
+            right.push("^o".fg(palette::ACCENT));
+            right.push(" docs ".dim());
             right.push("^q".fg(palette::ACCENT));
             right.push(" quit ".dim());
         }

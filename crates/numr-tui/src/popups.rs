@@ -198,7 +198,14 @@ pub fn draw_picker_popup(
             ],
         )
         .column_spacing(1)
-        .row_highlight_style(Style::new().bg(palette::ACCENT).fg(Color::Black).bold());
+        .style(Style::new().fg(palette::TEXT))
+        .row_highlight_style(
+            Style::new()
+                .bg(palette::SELECTION_BG)
+                .fg(palette::ACCENT)
+                .bold(),
+        )
+        .highlight_symbol("› ");
         let mut state = TableState::default().with_selected(Some(picker.selected));
         frame.render_stateful_widget(table, list_area, &mut state);
     }

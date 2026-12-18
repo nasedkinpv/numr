@@ -12,7 +12,10 @@ pub const UNIT: Color = Color::Blue;
 pub const ERROR: Color = Color::Red;
 pub const KEYWORD: Color = Color::Cyan;
 pub const TEXT: Color = Color::Gray;
-pub const POPUP_BG: Color = Color::Black;
+/// A fixed dark tone: palette black is a light gray in many terminal themes.
+pub const POPUP_BG: Color = Color::Rgb(26, 28, 40);
+/// Dark, low-contrast background of the selected row in popup lists.
+pub const SELECTION_BG: Color = Color::Rgb(48, 52, 72);
 
 #[derive(Clone, Copy)]
 pub struct Gradient {

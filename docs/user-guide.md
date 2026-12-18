@@ -32,6 +32,7 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
 | `Ctrl+n` | Clear document |
+| `Ctrl+o` | Documents: open, save as, rename, delete |
 | `F12` | Toggle debug |
 | `Shift+Tab` | Switch to Standard mode |
 | `q` | Quit |
@@ -73,10 +74,28 @@ Direct input without modal switching.
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
 | `Ctrl+n` | Clear document |
+| `Ctrl+o` | Documents: open, save as, rename, delete |
 | `Shift+Tab` | Switch to Vim mode |
 | `Ctrl+q` | Quit |
 
 Wrap mode places results on the final expression row, ignoring trailing comments. The footer groups currency and unit totals separately, using the current exchange rates.
+
+### Documents
+
+`Ctrl+o` opens the documents popup. It lists the start document (the one numr opened, marked `(start)`) and the named documents in the `docs/` folder of the config directory, newest first, each with its totals and age; `●` marks the open one. The footer shows the name of an open named document.
+
+| Key | Action |
+|-----|--------|
+| Type | Filter by name |
+| `Up` / `Down` | Select |
+| `Enter` | Open the selected document, or create one named as the filter |
+| `Ctrl+s` | Save the current document under a new name |
+| `Ctrl+r` | Rename the selected document |
+| `Ctrl+d` | Delete the selected document (no confirmation) |
+| `Ctrl+n` | Create an empty document named as the filter |
+| `Esc` | Leave the name prompt, or close the popup |
+
+Switching to another document saves the current one when `autosave_on_quit` is enabled; otherwise a modified document must be saved first. The start document cannot be renamed or deleted from the popup; deleting the open named document returns to the start document. Names cannot contain `/` or `\` or start with a dot.
 
 ## Configuration
 
