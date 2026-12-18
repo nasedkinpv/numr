@@ -122,7 +122,7 @@ By default the TUI asks whether to save when you quit with unsaved changes. Set 
 
 Set `[preferences] decimals = 4` to display `152/150` as `1.0133` in the TUI, CLI/REPL, and JSON-RPC `display` strings. This only rounds presentation: stored values, variables, and subsequent calculations keep their full precision. JSON-RPC `value` retains its legacy format (`"1.01"` in this example), not the configured display precision or a guarantee of full stored precision.
 
-Explicit precision applies to numbers, percentages, units, and currencies; binary and hexadecimal output are unchanged. Small values may display as zero. Omit `decimals` for the default formatting (two places for ordinary numbers, currency-specific precision, and the small-number fallback). Values outside 0–28 are invalid config.
+Explicit precision applies to numbers, percentages, units, and currencies; binary and hexadecimal output are unchanged. Small values may display as zero. Omit `decimals` for the default formatting (two places for ordinary numbers, currency-specific precision, and the small-number fallback). By default, currency amounts below 1 keep four significant digits, up to eight decimal places, so a price such as `$0.01697` does not collapse to `$0.02`. Values outside 0–28 are invalid config.
 
 By contrast, `round(x, n)` changes the value, rounding to 0–28 decimal places with midpoint-to-even rounding; `round(x)` rounds to an integer.
 

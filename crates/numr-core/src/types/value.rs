@@ -67,11 +67,10 @@ impl DisplayOptions {
     }
 
     fn currency(self, n: Decimal, currency: Currency) -> String {
-        format_currency_with_precision(
-            n,
-            self.decimals
-                .map_or(currency.display_precision(), DecimalPlaces::get),
-        )
+        match self.decimals {
+            Some(places) => format_currency_with_precision(n, places.get()),
+            None => format_currency_value(n, currency),
+        }
     }
 }
 
@@ -262,8 +261,31 @@ fn format_number_base(n: Decimal, base: NumberBase) -> String {
 }
 
 /// Format currency amount using display rules from the currency registry.
+/// Amounts below 1 keep enough decimals to show their significant digits,
+/// so a fiat price such as 0.01697 does not collapse to 0.02.
 pub fn format_currency_value(n: Decimal, currency: Currency) -> String {
-    format_currency_with_precision(n, currency.display_precision())
+    format_currency_with_precision(
+        n,
+        adaptive_currency_precision(n, currency.display_precision()),
+    )
+}
+
+const SMALL_AMOUNT_SIGNIFICANT_DIGITS: u32 = 4;
+const SMALL_AMOUNT_MAX_PRECISION: u32 = 8;
+
+fn adaptive_currency_precision(n: Decimal, base: u32) -> u32 {
+    let abs = n.abs();
+    if abs.is_zero() || abs >= Decimal::ONE || base >= SMALL_AMOUNT_MAX_PRECISION {
+        return base;
+    }
+    // Count the zeros between the decimal point and the first significant digit.
+    let mut leading_zeros = 0;
+    let mut scaled = abs * Decimal::TEN;
+    while scaled < Decimal::ONE && leading_zeros < SMALL_AMOUNT_MAX_PRECISION {
+        leading_zeros += 1;
+        scaled *= Decimal::TEN;
+    }
+    (leading_zeros + SMALL_AMOUNT_SIGNIFICANT_DIGITS).clamp(base, SMALL_AMOUNT_MAX_PRECISION)
 }
 
 /// Format currency amount using the requested precision.
@@ -318,6 +340,30 @@ mod tests {
             Value::with_base(Decimal::from(-10), NumberBase::Hexadecimal).to_string(),
             "-0xa"
         );
+    }
+
+    #[test]
+    fn test_small_fiat_amounts_keep_significant_digits() {
+        let d = |s: &str| Decimal::from_str(s).unwrap();
+        assert_eq!(
+            format_currency_value(d("0.01697187"), Currency::USD),
+            "0.01697"
+        );
+        assert_eq!(format_currency_value(d("0.5"), Currency::USD), "0.50");
+        assert_eq!(
+            format_currency_value(d("0.123456"), Currency::EUR),
+            "0.1235"
+        );
+        assert_eq!(
+            format_currency_value(d("0.000001234"), Currency::USD),
+            "0.00000123"
+        );
+        assert_eq!(
+            format_currency_value(d("-0.0042"), Currency::USD),
+            "-0.0042"
+        );
+        assert_eq!(format_currency_value(d("17.0001"), Currency::USD), "17.00");
+        assert_eq!(format_currency_value(Decimal::ZERO, Currency::USD), "0.00");
     }
 
     #[test]
