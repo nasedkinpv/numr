@@ -2,16 +2,18 @@
 //! configuration. Only the keys the CLI uses are parsed; everything else is ignored.
 use directories::ProjectDirs;
 use numr_core::{
-    DecimalPlaces, DisplayOptions, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL,
+    CryptoConfig, DecimalPlaces, DisplayOptions, FetchConfig, DEFAULT_CRYPTO_RATES_URL,
+    DEFAULT_FIAT_RATES_URL,
 };
 use serde::Deserialize;
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Config {
     preferences: Preferences,
     api: Api,
+    crypto: BTreeMap<String, CryptoConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -58,6 +60,8 @@ fn non_blank(value: Option<String>) -> Option<String> {
 pub struct Settings {
     pub display: DisplayOptions,
     pub fetch: FetchConfig,
+    /// `[crypto]` entries: currency code -> CoinGecko id
+    pub crypto: BTreeMap<String, CryptoConfig>,
 }
 
 /// Load the CLI settings without modifying the shared configuration file.
@@ -105,6 +109,7 @@ impl From<Config> for Settings {
                     .unwrap_or_else(|| DEFAULT_CRYPTO_RATES_URL.to_string()),
                 coingecko_api_key: non_blank(api.keys.coingecko_api_key),
             },
+            crypto: config.crypto,
         }
     }
 }

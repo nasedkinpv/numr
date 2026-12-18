@@ -161,6 +161,12 @@ fn main() -> io::Result<()> {
 
     // Load config
     let (config, config_warning) = config::Config::load();
+    // Configured cryptocurrencies must exist before the rate cache is loaded.
+    let crypto_warnings = numr_core::register_configured_crypto(&config.crypto);
+    let config_warning = config_warning
+        .into_iter()
+        .chain(crypto_warnings)
+        .reduce(|a, b| format!("{a}; {b}"));
 
     // Determine path: CLI arg > config.files.default_path > default location
     let path = args.file.or_else(|| {

@@ -67,6 +67,28 @@ impl WasmEngine {
             .unwrap_or_else(|_| "[]".to_string())
     }
 
+    /// Register a CoinGecko-priced cryptocurrency, as the native `[crypto]`
+    /// config does. Returns the lowercase spellings that were skipped because
+    /// they already mean something else, as a JSON array.
+    #[wasm_bindgen]
+    pub fn register_crypto(
+        &mut self,
+        code: &str,
+        coingecko_id: &str,
+        aliases_json: &str,
+    ) -> Result<String, String> {
+        let aliases: Vec<String> = if aliases_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(aliases_json)
+                .map_err(|error| format!("invalid aliases JSON: {error}"))?
+        };
+        let aliases: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        let registered = crate::Currency::register_crypto(code, coingecko_id, &aliases)
+            .map_err(|error| error.to_string())?;
+        serde_json::to_string(&registered.skipped_words).map_err(|error| error.to_string())
+    }
+
     /// Apply exchange rates from a JSON object: {"EUR": 0.92, "BTC": 95000, ...}.
     #[wasm_bindgen]
     pub fn apply_rates(&mut self, rates_json: &str) -> Result<usize, String> {

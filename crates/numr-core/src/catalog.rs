@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::CURRENCIES;
+use crate::Currency;
 
 /// Functions accepted by the evaluator.
 pub const BUILTIN_FUNCTIONS: &[&str] = &[
@@ -65,8 +65,8 @@ pub struct CurrencyMetadata {
 
 #[must_use]
 pub fn currency_catalog() -> Vec<CurrencyMetadata> {
-    CURRENCIES
-        .iter()
+    Currency::all_defs()
+        .into_iter()
         .map(|definition| CurrencyMetadata {
             code: definition.code,
             symbol: definition.symbol,

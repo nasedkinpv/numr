@@ -162,6 +162,8 @@ See [example.numr](example.numr) for a complete, executable tour of arithmetic, 
 | Fiat | `$`/`USD`, `€`/`EUR`, `£`/`GBP`, `¥`/`JPY`, `CHF`, `CNY`, `CAD`, `AUD`, `₹`/`INR`, `₩`/`KRW`, `₽`/`RUB`, `₪`/`ILS`, `zł`/`PLN`, `₴`/`UAH`, `₸`/`KZT` |
 | Crypto | `₿`/`BTC`, `Ξ`/`ETH`, `◎`/`SOL`, `₮`/`USDT`, `USDC`, `BNB`, `XRP`, `₳`/`ADA`, `Ð`/`DOGE`, `DOT`, `Ł`/`LTC`, `LINK`, `AVAX`, `MATIC`, `TON` |
 
+Every other ISO 4217 fiat code works in uppercase (`500 THB in EUR`, `CUP` for the Cuban peso while `cup` stays a volume unit), and any CoinGecko-listed coin can be added under `[crypto]` in `config.toml`; see [Currencies](docs/user-guide.md#currencies).
+
 ## Configuration
 
 Native settings, `default.numr`, and the shared 1-hour rate cache live in the OS config directory. Set `[preferences] decimals` in `config.toml` for display-only precision; web settings are separate. See the [user guide](docs/user-guide.md#configuration) for paths, the full config example, precision semantics, and each frontend's cache/network policy.

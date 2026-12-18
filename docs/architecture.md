@@ -79,6 +79,8 @@ The evaluator uses checked Decimal operations on user-controlled paths so invali
 
 `catalog` is the source of truth for `BUILTIN_FUNCTIONS`, `KEYWORDS`, `MATH_CONSTANTS`, `ANSWER_ALIASES`, and `currency_catalog()`. The editor and web rate provider consume this metadata rather than maintaining independent language tables.
 
+The currency registry is process-wide and ordered: built-in definitions (`CURRENCIES`, matched in any case with their aliases), uppercase-only ISO 4217 codes (`ISO_FIAT_CODES`), then cryptocurrencies registered at runtime with `Currency::register_crypto` from adapter configuration. `Currency` is a small copyable handle into it, with constants for the built-ins; it serializes as its code. Registration only adds entries, refuses codes already in use, and skips lowercase spellings that already mean something else, so existing input keeps its meaning. `currency_catalog()`, parsing, highlighting, and the crypto rate provider all read the same registry.
+
 ### `numr-editor`
 
 `numr-editor` owns UI-agnostic semantic tokenization and small UTF-8 text primitives such as character-to-byte index conversion. It does not own an editable buffer or document state. Native and WASM frontends supply their known variable names to `tokenize_with_variables` when they need semantic variable highlighting.
