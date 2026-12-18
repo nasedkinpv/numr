@@ -67,6 +67,8 @@ struct Document {
     path: Option<PathBuf>,
     dirty: bool,
     persist_rates: bool,
+    /// Keep one empty line after the content while editing; not saved to disk.
+    trailing_empty_line: bool,
     engine: Engine,
     display_options: DisplayOptions,
 }
@@ -89,6 +91,7 @@ impl Document {
             path,
             dirty: false,
             persist_rates: true,
+            trailing_empty_line: false,
             engine: Engine::new(),
             display_options: DisplayOptions::default(),
         };
@@ -109,6 +112,7 @@ impl Document {
             path: None,
             dirty: false,
             persist_rates: false,
+            trailing_empty_line: false,
             engine: Engine::new(),
             display_options: DisplayOptions::default(),
         };
@@ -175,7 +179,9 @@ impl Document {
         if let Some(path) = &self.path {
             let content = fs::read_to_string(path)?;
             self.lines = content.lines().map(String::from).collect();
-            if self.lines.is_empty() {
+            let needs_empty_line =
+                self.trailing_empty_line && self.lines.last().is_some_and(|line| !line.is_empty());
+            if self.lines.is_empty() || needs_empty_line {
                 self.lines.push(String::new());
             }
             self.refresh_results();
@@ -188,7 +194,17 @@ impl Document {
         let path = self.path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "document has no save path")
         })?;
-        let mut contents = self.lines.join("\n");
+        // With a trailing empty line kept for typing, empty lines at the end are
+        // not saved, so the file does not grow at every save.
+        let end = if self.trailing_empty_line {
+            self.lines
+                .iter()
+                .rposition(|line| !line.is_empty())
+                .map_or(0, |last| last + 1)
+        } else {
+            self.lines.len()
+        };
+        let mut contents = self.lines[..end].join("\n");
         contents.push('\n');
         atomic_write(path, contents.as_bytes())?;
         self.dirty = false;
@@ -748,6 +764,7 @@ impl App {
             ..Self::default()
         };
 
+        app.document.trailing_empty_line = app.config.preferences.open_at_end;
         app.document.display_options = DisplayOptions {
             decimals: app.config.preferences.decimals,
         };
@@ -762,9 +779,14 @@ impl App {
             // inaccessible file must not be silently replaced on quit.
             let new_file =
                 fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            if !new_file && app.load().is_err() {
-                app.load_failed = true;
-                app.set_status("Load failed");
+            if !new_file {
+                if app.load().is_err() {
+                    app.load_failed = true;
+                    app.set_status("Load failed");
+                } else if app.config.preferences.open_at_end {
+                    // Start on the empty line after the saved calculations.
+                    app.move_to_last_line();
+                }
             }
         }
         app
@@ -1261,6 +1283,29 @@ mod tests {
             "numr-document-{test_name}-{}-{nonce}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn open_at_end_starts_on_an_empty_last_line_and_keeps_files_unchanged() {
+        let directory = temporary_directory("open-at-end");
+        let path = directory.join("calculation.numr");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&path, "1 + 1\n\n€20\n").unwrap();
+
+        let mut config = Config::default();
+        config.preferences.open_at_end = true;
+        let mut app = App::new(Some(path.clone()), config);
+        assert_eq!(app.lines(), ["1 + 1", "", "€20", ""]);
+        assert_eq!(app.cursor_y(), 3);
+        assert!(!app.is_dirty());
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1 + 1\n\n€20\n");
+
+        // Off by default: the document opens at the top, as before.
+        let app = App::new(Some(path.clone()), Config::default());
+        assert_eq!(app.lines(), ["1 + 1", "", "€20"]);
+        assert_eq!(app.cursor_y(), 0);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
