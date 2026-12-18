@@ -93,6 +93,16 @@ fn is_unit_word(word: &str) -> bool {
     UNIT_WORDS.contains(&word.to_lowercase())
 }
 
+/// Whether any line of `text` names a currency outside comments.
+/// Adapters use it to fetch exchange rates only for documents that need them.
+pub fn mentions_currency(text: &str) -> bool {
+    text.lines().any(|line| {
+        tokenize(line)
+            .iter()
+            .any(|token| token.token_type == TokenType::Currency)
+    })
+}
+
 /// Tokenize input and apply syntax highlighting
 pub fn tokenize(input: &str) -> Vec<Token> {
     let trimmed = input.trim_start();
@@ -492,5 +502,13 @@ mod tests {
         assert!(has_token(&tokens, "10", TokenType::Number));
         assert!(has_token(&tokens, "usd", TokenType::Currency));
         assert!(has_token(&tokens, "here", TokenType::Text));
+    }
+
+    #[test]
+    fn mentions_currency_ignores_comments_and_plain_math() {
+        assert!(mentions_currency("2 + 2\n1 xeqm in usd"));
+        assert!(mentions_currency("€50"));
+        assert!(!mentions_currency("2 + 2\n5 km in miles"));
+        assert!(!mentions_currency("# price in usd\n10 * 3"));
     }
 }

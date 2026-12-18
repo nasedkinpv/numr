@@ -523,6 +523,14 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
     };
     right.push("^r".fg(palette::ACCENT));
     right.push(Span::styled(" rates", Style::new().fg(rates_color)));
+    if let Some(minutes) = app.rates_age_minutes() {
+        let age = if minutes == 0 {
+            " now ".to_string()
+        } else {
+            format!(" {minutes}m ago ")
+        };
+        right.push(age.dim());
+    }
 
     (left, right)
 }

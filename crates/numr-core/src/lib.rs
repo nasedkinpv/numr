@@ -43,7 +43,7 @@ pub mod fetch;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
-pub use cache::RateCache;
+pub use cache::{RateCache, CACHE_EXPIRY_SECS};
 pub use error::{EvalError, ParseError, RateError};
 pub use eval::EvalContext;
 pub use parser::{parse_line, try_parse_exact, Ast, BinaryOp, Expr};
@@ -550,6 +550,12 @@ impl Engine {
     /// Explicitly load a non-expired filesystem cache over deterministic defaults.
     pub fn load_rates_from_cache(&mut self) -> Result<bool, RateError> {
         self.context.rate_cache.load_from_file()
+    }
+
+    /// Like `load_rates_from_cache`, returning the age in seconds of the loaded rates.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_rates_from_cache_with_age(&mut self) -> Result<Option<u64>, RateError> {
+        self.context.rate_cache.load_from_file_with_age()
     }
 }
 

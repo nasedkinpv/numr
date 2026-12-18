@@ -1,7 +1,8 @@
 //! Rate caching for currency exchange rates
 //!
 //! On native platforms, rates are cached to `~/.config/numr/rates.json`.
-//! Cache expires after 1 hour, after which fresh rates should be fetched.
+//! Cache expires after 5 minutes, after which fresh rates should be fetched.
+//! A cache written before a currency was added to the registry is treated as missing.
 //! On WASM, filesystem caching is not available - use defaults only.
 
 use crate::error::{EvalError, RateError};
@@ -21,9 +22,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Cache expiry time in seconds (1 hour)
-#[cfg(not(target_arch = "wasm32"))]
-const CACHE_EXPIRY_SECS: u64 = 3600;
+/// Cache expiry time in seconds (5 minutes)
+pub const CACHE_EXPIRY_SECS: u64 = 300;
 
 /// Cached rates file format
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +33,9 @@ struct CachedRates {
     timestamp: u64,
     /// Rates as code -> value (e.g., "EUR" -> 0.92, "BTC" -> 95000)
     rates: HashMap<String, Decimal>,
+    /// Currency codes the registry knew when the rates were fetched
+    #[serde(default)]
+    codes: Vec<String>,
 }
 
 /// Cache for exchange rates
@@ -140,9 +143,23 @@ impl RateCache {
     /// Load a cache from an explicit path. Useful for deterministic adapters and tests.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_from_path(&mut self, path: &Path) -> Result<bool, RateError> {
+        Ok(self.load_from_path_with_age(path)?.is_some())
+    }
+
+    /// Load rates from file cache and return their age in seconds (native only)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_from_file_with_age(&mut self) -> Result<Option<u64>, RateError> {
+        let path = Self::cache_path().ok_or(RateError::CacheLocationUnavailable)?;
+        self.load_from_path_with_age(&path)
+    }
+
+    /// Load a cache from an explicit path and return its age in seconds.
+    /// Returns None when the cache is missing, expired or predates a registry currency.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_from_path_with_age(&mut self, path: &Path) -> Result<Option<u64>, RateError> {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(RateError::Read(error)),
         };
         let cached: CachedRates = serde_json::from_str(&content).map_err(RateError::Deserialize)?;
@@ -154,11 +171,16 @@ impl RateCache {
             .as_secs();
 
         if cached.timestamp > now || now - cached.timestamp >= CACHE_EXPIRY_SECS {
-            return Ok(false); // Expired
+            return Ok(None); // Expired
+        }
+
+        let complete = Currency::all_codes().all(|code| cached.codes.iter().any(|c| c == code));
+        if !complete {
+            return Ok(None); // Written before a currency was added
         }
 
         self.apply_raw_rates(&cached.rates)?;
-        Ok(true)
+        Ok(Some(now - cached.timestamp))
     }
 
     /// Load rates from file cache (WASM stub - always returns None)
@@ -197,6 +219,7 @@ impl RateCache {
         let cached = CachedRates {
             timestamp: now,
             rates: supported_rates,
+            codes: Currency::all_codes().map(str::to_string).collect(),
         };
 
         let content = serde_json::to_string_pretty(&cached).map_err(RateError::Serialize)?;
@@ -373,11 +396,55 @@ mod tests {
             let content = serde_json::to_string(&CachedRates {
                 timestamp,
                 rates: rates.clone(),
+                codes: Currency::all_codes().map(str::to_string).collect(),
             })
             .unwrap();
             fs::write(&path, content).unwrap();
             assert!(!RateCache::new().load_from_path(&path).unwrap());
         }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cache_reports_age_and_rejects_missing_registry_codes() {
+        let path = temporary_cache_path("codes");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let rates = HashMap::from([("EUR".to_string(), Decimal::ONE)]);
+        let write = |codes: Vec<String>| {
+            let content = serde_json::to_string(&CachedRates {
+                timestamp: now - 30,
+                rates: rates.clone(),
+                codes,
+            })
+            .unwrap();
+            fs::write(&path, content).unwrap();
+        };
+
+        write(Currency::all_codes().map(str::to_string).collect());
+        let age = RateCache::new().load_from_path_with_age(&path).unwrap();
+        assert!(matches!(age, Some(30..=31)));
+
+        write(
+            Currency::all_codes()
+                .filter(|code| *code != "TON")
+                .map(str::to_string)
+                .collect(),
+        );
+        assert_eq!(
+            RateCache::new().load_from_path_with_age(&path).unwrap(),
+            None
+        );
+
+        // Caches written before codes were recorded are refreshed once.
+        fs::write(
+            &path,
+            format!(r#"{{"timestamp":{now},"rates":{{"EUR":1}}}}"#),
+        )
+        .unwrap();
+        assert!(!RateCache::new().load_from_path(&path).unwrap());
         fs::remove_file(path).unwrap();
     }
 

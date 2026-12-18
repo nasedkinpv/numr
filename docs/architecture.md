@@ -85,7 +85,7 @@ The evaluator uses checked Decimal operations on user-controlled paths so invali
 
 ### `numr-cli`
 
-`numr-cli` adapts the core to one-shot expressions, files, stdin, a REPL, and a JSON-RPC server. It explicitly loads the filesystem rate cache. Ordinary CLI modes fetch rates only when no usable cache exists; server mode remains offline until a client calls `reload_rates`.
+`numr-cli` adapts the core to one-shot expressions, files, stdin, a REPL, and a JSON-RPC server. It explicitly loads the filesystem rate cache. Ordinary CLI modes fetch rates lazily, right before the first input that names a currency (detected with `numr_editor::mentions_currency`), and only when the cached rates are missing or older than `CACHE_EXPIRY_SECS`; server mode remains offline until a client calls `reload_rates`.
 
 The JSON-RPC parser/validator/dispatcher is independent of stdin/stdout, which keeps protocol tests on the same path as production. See [json-rpc.md](json-rpc.md) for the wire contract.
 
@@ -99,7 +99,7 @@ Documents and configuration use same-directory atomic replacement after flushing
 
 Wrapped layout delegates measurement to Ratatui `Paragraph`. Results anchor to the final wrapped row of the executable expression; comments have their own wrap boundary and cannot move the result. Cursor placement alone uses private cell metadata because it must resolve grapheme and terminal-cell positions.
 
-Rate refreshes use one long-lived background thread with one current-thread Tokio runtime. Requests are coalesced while a fetch is active, so repeated refresh input does not create overlapping runtimes or HTTP work.
+Rate refreshes use one long-lived background thread with one current-thread Tokio runtime. Requests are coalesced while a fetch is active, so repeated refresh input does not create overlapping runtimes or HTTP work. The event loop requests a refresh on its own when the document names a currency and the rates are older than `CACHE_EXPIRY_SECS`, pacing retries after a failure; its wakeup timer also advances the footer's rate-age label.
 
 ### `numr-web`
 

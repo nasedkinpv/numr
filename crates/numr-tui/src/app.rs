@@ -3,8 +3,10 @@
 use crate::config::Config;
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
-use numr_core::{Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value};
-use numr_editor::char_to_byte_idx;
+use numr_core::{
+    Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value, CACHE_EXPIRY_SECS,
+};
+use numr_editor::{char_to_byte_idx, mentions_currency};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -24,6 +26,8 @@ const STATUS_SAVED_TIMEOUT_MS: u128 = 1500;
 
 /// Timeout for general status messages (milliseconds)
 const STATUS_TIMEOUT_MS: u128 = 3000;
+/// Minimum pause between automatic rate fetches after a failure.
+const RATE_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 
 /// Horizontal scroll margin (keep cursor this many chars from edge)
 const CURSOR_MARGIN: usize = 5;
@@ -195,12 +199,13 @@ impl Document {
         Ok(())
     }
 
-    pub fn load_rates_from_cache(&mut self) -> Result<bool, RateError> {
-        let loaded = self.engine.load_rates_from_cache()?;
-        if loaded {
+    /// Load the rate cache, returning the age in seconds of the loaded rates.
+    pub fn load_rates_from_cache(&mut self) -> Result<Option<u64>, RateError> {
+        let age = self.engine.load_rates_from_cache_with_age()?;
+        if age.is_some() {
             self.refresh_results();
         }
-        Ok(loaded)
+        Ok(age)
     }
 
     pub fn update_rates(&mut self, raw_rates: &HashMap<String, Decimal>) -> Result<(), RateError> {
@@ -713,6 +718,10 @@ pub struct App {
     pub wrap_mode: bool,
     pub fetch_status: FetchStatus,
     pub fetch_start: Option<Instant>,
+    /// When the rates in use were fetched (from the network or the cache)
+    pub rates_updated_at: Option<Instant>,
+    /// Last failed automatic fetch, to pace retries while offline
+    pub last_rate_failure: Option<Instant>,
     pub status_message: Option<String>,
     pub status_start: Option<Instant>,
     pub show_help: bool,
@@ -753,8 +762,12 @@ impl App {
         };
         app.document.refresh_results();
 
-        if let Err(error) = app.document.load_rates_from_cache() {
-            app.set_status(&format!("Rates cache error: {error}"));
+        match app.document.load_rates_from_cache() {
+            Ok(age) => {
+                app.rates_updated_at =
+                    age.and_then(|age| Instant::now().checked_sub(Duration::from_secs(age)));
+            }
+            Err(error) => app.set_status(&format!("Rates cache error: {error}")),
         }
 
         if let Some(path) = app.document.path() {
@@ -891,7 +904,45 @@ impl App {
         self.fetch_status == FetchStatus::Fetching
     }
 
-    /// Duration until animation or status expiry can change the next frame.
+    /// Whether the rates are missing or older than the cache lifetime.
+    pub fn rates_are_stale(&self) -> bool {
+        self.rates_updated_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(CACHE_EXPIRY_SECS))
+    }
+
+    /// Whether an automatic rate fetch should start now: the document names a currency,
+    /// the rates are stale, nothing is in flight and the last failure is not too recent.
+    pub fn rates_refresh_due(&self) -> bool {
+        self.fetch_status != FetchStatus::Fetching
+            && self.rates_are_stale()
+            && self
+                .last_rate_failure
+                .is_none_or(|at| at.elapsed() >= RATE_RETRY_AFTER_FAILURE)
+            && self.lines().iter().any(|line| mentions_currency(line))
+    }
+
+    /// Whole minutes since the rates in use were fetched.
+    pub fn rates_age_minutes(&self) -> Option<u64> {
+        self.rates_updated_at.map(|at| at.elapsed().as_secs() / 60)
+    }
+
+    /// Duration until the rates age label changes, the rates expire or a retry is allowed.
+    fn rates_wakeup(&self) -> Option<Duration> {
+        let minute = Duration::from_secs(60);
+        let next_minute = self.rates_updated_at.map(|at| {
+            let elapsed = at.elapsed();
+            minute - Duration::from_nanos((elapsed.as_nanos() % minute.as_nanos()) as u64)
+        });
+        let retry = self
+            .last_rate_failure
+            .map(|at| RATE_RETRY_AFTER_FAILURE.saturating_sub(at.elapsed()));
+        match (next_minute, retry) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Duration until animation, status expiry or the rates timer can change the next frame.
     pub fn next_wakeup(&self) -> Option<Duration> {
         let animation = self
             .has_active_animation()
@@ -907,10 +958,10 @@ impl App {
                     };
                     Duration::from_millis(timeout_ms as u64).saturating_sub(start.elapsed())
                 });
-        match (animation, status) {
-            (Some(animation), Some(status)) => Some(animation.min(status)),
-            (animation, status) => animation.or(status),
-        }
+        [animation, status, self.rates_wakeup()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Toggle help popup
@@ -1189,6 +1240,8 @@ impl App {
             Ok(fetch_result) => {
                 let cache_error = self.document.update_rates(&fetch_result.rates).err();
                 self.fetch_status = FetchStatus::Success;
+                self.rates_updated_at = Some(Instant::now());
+                self.last_rate_failure = None;
                 match (fetch_result.warning.as_deref(), cache_error) {
                     (Some(warning), Some(error)) => {
                         self.set_status(&format!("Rates partial: {warning}; cache: {error}"));
@@ -1204,6 +1257,7 @@ impl App {
             }
             Err(e) => {
                 self.fetch_status = FetchStatus::Error(e);
+                self.last_rate_failure = Some(Instant::now());
                 self.set_status(STATUS_RATES_UNAVAILABLE);
             }
         }
@@ -1222,6 +1276,8 @@ impl Default for App {
             wrap_mode: false,
             fetch_status: FetchStatus::Idle,
             fetch_start: None,
+            rates_updated_at: None,
+            last_rate_failure: None,
             status_message: None,
             status_start: None,
             show_help: false,
@@ -1627,6 +1683,33 @@ mod tests {
             ),
             "provider and validation failures should both be surfaced"
         );
+    }
+
+    #[test]
+    fn automatic_rate_refresh_needs_a_currency_and_stale_rates() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["2 + 2".to_string(), "# 5 usd".to_string()]);
+        assert!(!app.rates_refresh_due(), "no currency, no fetch");
+
+        app.set_lines_for_test(vec!["1 xeqm in eur".to_string()]);
+        assert!(app.rates_refresh_due(), "currency without rates");
+
+        app.rates_updated_at = Some(Instant::now());
+        assert!(!app.rates_refresh_due(), "fresh rates");
+        assert_eq!(app.rates_age_minutes(), Some(0));
+
+        app.rates_updated_at = Instant::now().checked_sub(Duration::from_secs(CACHE_EXPIRY_SECS));
+        assert!(app.rates_refresh_due(), "expired rates");
+
+        app.fetch_status = FetchStatus::Fetching;
+        assert!(!app.rates_refresh_due(), "already fetching");
+
+        app.fetch_status = FetchStatus::Idle;
+        app.update_rates(Err("offline".to_string()));
+        assert!(!app.rates_refresh_due(), "recent failure pauses retries");
+        assert!(app
+            .next_wakeup()
+            .is_some_and(|d| d <= RATE_RETRY_AFTER_FAILURE));
     }
 
     #[test]
