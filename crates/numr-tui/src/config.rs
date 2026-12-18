@@ -42,6 +42,9 @@ pub struct Preferences {
     /// Save a modified document on quit instead of asking for confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub autosave_on_quit: bool,
+    /// Open a saved document on an empty line after its last calculation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_at_end: bool,
 }
 
 /// File path configuration
@@ -187,6 +190,7 @@ mod tests {
                 debug_mode: true,
                 decimals: Some(DecimalPlaces::new(4).unwrap()),
                 autosave_on_quit: true,
+                open_at_end: true,
             },
             files: FilesConfig {
                 default_path: Some("~/custom/path.numr".to_string()),
@@ -245,6 +249,7 @@ wrap_mode = true
         assert!(!config.preferences.show_header);
         assert!(!config.preferences.debug_mode);
         assert!(!config.preferences.autosave_on_quit);
+        assert!(!config.preferences.open_at_end);
 
         // Files defaults
         assert!(config.files.default_path.is_none());
