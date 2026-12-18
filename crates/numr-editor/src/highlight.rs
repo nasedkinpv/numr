@@ -299,6 +299,16 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn iso_codes_highlight_only_in_uppercase() {
+        let tokens = tokenize("2 CUP + 500 THB");
+        assert!(has_token(&tokens, "CUP", TokenType::Currency));
+        assert!(has_token(&tokens, "THB", TokenType::Currency));
+        let tokens = tokenize("2 cup + 1 thb");
+        assert!(has_token(&tokens, "cup", TokenType::Unit));
+        assert!(!has_token(&tokens, "thb", TokenType::Currency));
+    }
+
     /// Helper to find a token by text
     fn find_token<'a>(tokens: &'a [Token], text: &str) -> Option<&'a Token> {
         tokens.iter().find(|t| t.text == text)
@@ -489,15 +499,5 @@ mod tests {
         assert!(has_token(&tokens, "10", TokenType::Number));
         assert!(has_token(&tokens, "usd", TokenType::Currency));
         assert!(has_token(&tokens, "here", TokenType::Text));
-    }
-
-    #[test]
-    fn iso_codes_highlight_only_in_uppercase() {
-        let tokens = tokenize("2 CUP + 500 THB");
-        assert!(has_token(&tokens, "CUP", TokenType::Currency));
-        assert!(has_token(&tokens, "THB", TokenType::Currency));
-        let tokens = tokenize("2 cup + 1 thb");
-        assert!(has_token(&tokens, "cup", TokenType::Unit));
-        assert!(!has_token(&tokens, "thb", TokenType::Currency));
     }
 }
