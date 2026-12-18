@@ -3,6 +3,7 @@
 mod app;
 mod config;
 mod handlers;
+mod library;
 mod line_layout;
 mod persistence;
 mod popups;
@@ -26,8 +27,8 @@ use app::{App, InputMode, KeybindingMode, PendingCommand};
 use clap::Parser;
 use directories::ProjectDirs;
 use handlers::{
-    handle_help, handle_keybinding_toggle, handle_quit, handle_quit_confirmation, handle_save,
-    QuitConfirmResult, QuitResult, RateFetcher,
+    handle_help, handle_keybinding_toggle, handle_picker_key, handle_quit,
+    handle_quit_confirmation, handle_save, QuitConfirmResult, QuitResult, RateFetcher,
 };
 use ratatui::layout::Rect;
 use std::path::PathBuf;
@@ -233,6 +234,11 @@ fn run_app(
                         }
                     }
 
+                    if app.picker.is_some() {
+                        handle_picker_key(key, app);
+                        continue;
+                    }
+
                     // Handle keybinding mode toggle (Shift+Tab works in both modes)
                     if key.code == KeyCode::BackTab {
                         handle_keybinding_toggle(app);
@@ -325,6 +331,7 @@ fn handle_standard_mode(
             rate_fetcher.request(app);
         }
         KeyCode::Char('n') if ctrl => app.clear_document(),
+        KeyCode::Char('o') if ctrl => app.open_picker(),
         KeyCode::Char('k') if ctrl => app.delete_to_line_end(),
         KeyCode::Char('u') if ctrl => app.delete_to_line_start(),
         KeyCode::Char('w') if ctrl => app.delete_word_backward(),
@@ -412,6 +419,7 @@ fn handle_vim_normal_mode(
             rate_fetcher.request(app);
         }
         KeyCode::Char('n') if ctrl => app.clear_document(),
+        KeyCode::Char('o') if ctrl => app.open_picker(),
         // Enter insert mode
         KeyCode::Char('i') => app.mode = InputMode::Insert,
         KeyCode::Char('a') => {
@@ -497,6 +505,7 @@ fn handle_vim_insert_mode(
             rate_fetcher.request(app);
         }
         KeyCode::Char('n') if ctrl => app.clear_document(),
+        KeyCode::Char('o') if ctrl => app.open_picker(),
         KeyCode::Char('w') if ctrl => app.delete_word_backward(),
         KeyCode::Char('u') if ctrl => app.delete_to_line_start(),
         KeyCode::Backspace if alt => app.delete_word_backward(),

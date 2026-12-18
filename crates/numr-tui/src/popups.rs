@@ -1,17 +1,18 @@
-//! Popup dialogs (help, quit confirmation)
+//! Popup dialogs (help, quit confirmation, documents)
 
 use ratatui::{
     layout::{Constraint, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
     widgets::{
-        Block, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState,
-        Table,
+        Block, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation,
+        ScrollbarState, Table, TableState,
     },
     Frame,
 };
 
 use crate::app::KeybindingMode;
+use crate::library::{age_label, Picker, PickerMode};
 use crate::theme as palette;
 
 /// Render the shared popup background and optional titled separator.
@@ -115,6 +116,139 @@ pub fn draw_quit_popup(frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, content_area);
 }
 
+/// Draw the documents popup (Ctrl+O): filter or name field, list, then hints.
+pub fn draw_picker_popup(
+    frame: &mut Frame,
+    area: Rect,
+    picker: &Picker,
+    open_path: Option<&std::path::Path>,
+) {
+    let visible = picker.visible();
+    let list_height = (visible.len().max(1) as u16).min(area.height.saturating_sub(10).max(3));
+    let height = (list_height + 8).min(area.height.saturating_sub(2));
+    let width = 72_u16.min(area.width.saturating_sub(4));
+    let content = render_popup_frame(frame, area, width, height, Some("Documents"));
+    let inner = Rect {
+        x: content.x + 2,
+        width: content.width.saturating_sub(4),
+        ..content
+    };
+
+    let label = match picker.mode {
+        PickerMode::Browse => "Search: ",
+        PickerMode::SaveAs => "Save as: ",
+        PickerMode::Rename { .. } => "Rename to: ",
+    };
+    let field = Line::from(vec![
+        Span::styled(label, Style::new().fg(palette::ACCENT).bold()),
+        Span::raw(picker.field().to_string()),
+        Span::styled("▏", Style::new().fg(palette::ACCENT)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(field),
+        Rect {
+            height: 1,
+            y: inner.y + 1,
+            ..inner
+        },
+    );
+
+    let list_area = Rect {
+        y: inner.y + 3,
+        height: list_height,
+        ..inner
+    };
+    if visible.is_empty() {
+        let text = if picker.query.is_empty() {
+            "No documents yet: type a name and press Enter".to_string()
+        } else {
+            format!("Enter creates \"{}\"", picker.query.trim())
+        };
+        frame.render_widget(Paragraph::new(text).fg(palette::DIM), list_area);
+    } else {
+        let rows: Vec<Row> = visible
+            .iter()
+            .map(|&index| {
+                let entry = &picker.entries[index];
+                let marker = if Some(entry.path.as_path()) == open_path {
+                    "● "
+                } else {
+                    "  "
+                };
+                let name = if entry.is_start {
+                    format!("{marker}{} (start)", entry.name)
+                } else {
+                    format!("{marker}{}", entry.name)
+                };
+                Row::new(vec![
+                    Cell::from(name),
+                    Cell::from(Line::from(picker.totals[index].clone()).right_aligned())
+                        .style(Style::new().fg(palette::NUMBER)),
+                    Cell::from(Line::from(age_label(entry.modified)).right_aligned())
+                        .style(Style::new().fg(palette::DIM)),
+                ])
+            })
+            .collect();
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Fill(1),
+                Constraint::Max(24),
+                Constraint::Length(8),
+            ],
+        )
+        .column_spacing(1)
+        .style(Style::new().fg(palette::TEXT))
+        .row_highlight_style(
+            Style::new()
+                .bg(palette::SELECTION_BG)
+                .fg(palette::ACCENT)
+                .bold(),
+        )
+        .highlight_symbol("› ");
+        let mut state = TableState::default().with_selected(Some(picker.selected));
+        frame.render_stateful_widget(table, list_area, &mut state);
+    }
+
+    let footer = match &picker.message {
+        Some(message) => Line::from(Span::styled(
+            message.clone(),
+            Style::new().fg(palette::NUMBER).bold(),
+        )),
+        None => {
+            let keys: &[(&str, &str)] = match picker.mode {
+                PickerMode::Browse => &[
+                    ("enter", "open"),
+                    ("^s", "save as"),
+                    ("^r", "rename"),
+                    ("^d", "delete"),
+                    ("^n", "new"),
+                    ("esc", "close"),
+                ],
+                _ => &[("enter", "confirm"), ("esc", "back")],
+            };
+            Line::from(
+                keys.iter()
+                    .flat_map(|(key, action)| {
+                        [
+                            Span::styled(*key, Style::new().fg(palette::ACCENT)),
+                            Span::styled(format!(" {action}  "), Style::new().fg(palette::DIM)),
+                        ]
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(footer),
+        Rect {
+            y: list_area.y + list_area.height + 1,
+            height: 1,
+            ..inner
+        },
+    );
+}
+
 /// Draw the help popup with scroll support
 pub fn draw_help_popup(
     frame: &mut Frame,
@@ -211,6 +345,7 @@ fn vim_help_rows() -> Vec<Row<'static>> {
         Row::new(vec!["Ctrl+s", "Save file"]),
         Row::new(vec!["Ctrl+r", "Refresh rates"]),
         Row::new(vec!["Ctrl+n", "Clear document"]),
+        Row::new(vec!["Ctrl+o", "Documents: open, save as, rename, delete"]),
         Row::new(vec!["F12", "Toggle debug"]),
         Row::new(vec!["? / F1", "Toggle help"]),
         Row::new(vec!["q", "Quit"]),
@@ -244,6 +379,7 @@ fn standard_help_rows() -> Vec<Row<'static>> {
         Row::new(vec!["Ctrl+s", "Save file"]),
         Row::new(vec!["Ctrl+r", "Refresh rates"]),
         Row::new(vec!["Ctrl+n", "Clear document"]),
+        Row::new(vec!["Ctrl+o", "Documents: open, save as, rename, delete"]),
         Row::new(vec!["Ctrl+q", "Quit"]),
     ]
 }

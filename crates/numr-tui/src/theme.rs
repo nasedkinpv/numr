@@ -12,7 +12,8 @@ pub const UNIT: Color = Color::Blue;
 pub const ERROR: Color = Color::Red;
 pub const KEYWORD: Color = Color::Cyan;
 pub const TEXT: Color = Color::Gray;
-pub const POPUP_BG: Color = Color::Black;
+/// A fixed dark tone: palette black is a light gray in many terminal themes.
+pub const POPUP_BG: Color = Color::Rgb(26, 28, 40);
 
 #[derive(Clone, Copy)]
 pub struct Gradient {
@@ -47,3 +48,6 @@ impl Gradient {
 
 /// numr's signature cyan-to-magenta terminal gradient.
 pub const BRAND_GRADIENT: Gradient = Gradient::new((80, 180, 220), (180, 100, 220));
+
+/// Dark, low-contrast background of the selected row in popup lists.
+pub const SELECTION_BG: Color = Color::Rgb(48, 52, 72);

@@ -32,6 +32,7 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
 | `Ctrl+n` | Clear document |
+| `Ctrl+o` | Documents: open, save as, rename, delete |
 | `F12` | Toggle debug |
 | `Shift+Tab` | Switch to Standard mode |
 | `q` | Quit |
@@ -73,10 +74,28 @@ Direct input without modal switching.
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
 | `Ctrl+n` | Clear document |
+| `Ctrl+o` | Documents: open, save as, rename, delete |
 | `Shift+Tab` | Switch to Vim mode |
 | `Ctrl+q` | Quit |
 
 Wrap mode places results on the final expression row, ignoring trailing comments. The footer groups currency and unit totals separately, using the current exchange rates.
+
+### Documents
+
+`Ctrl+o` opens the documents popup. It lists the start document (the one numr opened, marked `(start)`) and the named documents in the `docs/` folder of the config directory, newest first, each with its totals and age; `●` marks the open one. The footer shows the name of an open named document.
+
+| Key | Action |
+|-----|--------|
+| Type | Filter by name |
+| `Up` / `Down` | Select |
+| `Enter` | Open the selected document, or create one named as the filter |
+| `Ctrl+s` | Save the current document under a new name |
+| `Ctrl+r` | Rename the selected document |
+| `Ctrl+d` | Delete the selected document (no confirmation) |
+| `Ctrl+n` | Create an empty document named as the filter |
+| `Esc` | Leave the name prompt, or close the popup |
+
+Switching to another document saves the current one when `autosave_on_quit` is enabled; otherwise a modified document must be saved first. The start document cannot be renamed or deleted from the popup; deleting the open named document returns to the start document. Names cannot contain `/` or `\` or start with a dot.
 
 ## Configuration
 
@@ -99,6 +118,7 @@ show_line_numbers = false
 show_header = false
 # decimals = 4          # Optional display precision, 0–28 decimal places
 # autosave_on_quit = true  # Save on quit instead of asking (TUI only)
+# open_at_end = true       # Open on an empty line after the last calculation (TUI only)
 
 [files]
 default_path = "~/Documents/calculations.numr"
@@ -117,6 +137,10 @@ The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs,
 ### Saving on quit
 
 By default the TUI asks whether to save when you quit with unsaved changes. Set `[preferences] autosave_on_quit = true` to save the document and quit without the prompt, so the next launch reopens your calculations. If saving fails or the original file could not be loaded, the TUI asks before quitting. As with manual saves, avoid editing the same file in another program at the same time. Clearing the document with `Ctrl+n` and then quitting saves the empty document.
+
+### Opening at the end
+
+By default the TUI opens a saved document with the cursor on the first line. Set `[preferences] open_at_end = true` to open it on an empty line after the last calculation, ready for the next one. The empty line exists only while editing: empty lines at the end of the document are not written when saving, so the file does not change just because it was opened and saved.
 
 ### Display precision
 

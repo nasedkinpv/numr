@@ -218,6 +218,34 @@ impl Default for RateFetcher {
     }
 }
 
+/// Handle a key while the documents popup (Ctrl+O) is open.
+pub fn handle_picker_key(key: crossterm::event::KeyEvent, app: &mut App) {
+    use crate::library::PickerMode;
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let typing_only = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+    let browsing = app
+        .picker
+        .as_ref()
+        .is_some_and(|picker| picker.mode == PickerMode::Browse);
+
+    match key.code {
+        KeyCode::Esc => app.picker_cancel(),
+        KeyCode::Enter => app.picker_confirm(),
+        KeyCode::Backspace => app.picker_backspace(),
+        KeyCode::Up if browsing => app.picker_move(-1),
+        KeyCode::Down if browsing => app.picker_move(1),
+        KeyCode::Char('o') if ctrl => app.close_picker(),
+        KeyCode::Char('s') if ctrl && browsing => app.picker_start_save_as(),
+        KeyCode::Char('r') if ctrl && browsing => app.picker_start_rename(),
+        KeyCode::Char('d') if ctrl && browsing => app.picker_delete(),
+        KeyCode::Char('n') if ctrl && browsing => app.picker_new(),
+        KeyCode::Char(c) if typing_only => app.picker_type(c),
+        _ => {}
+    }
+}
+
 /// Handle keybinding mode toggle (Shift+Tab)
 pub fn handle_keybinding_toggle(app: &mut App) {
     use crate::app::KeybindingMode;
