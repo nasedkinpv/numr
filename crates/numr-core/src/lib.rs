@@ -49,8 +49,8 @@ pub use eval::EvalContext;
 pub use parser::{parse_line, try_parse_exact, Ast, BinaryOp, Expr};
 pub use types::{
     format_currency_value, format_number, CompoundUnit, Currency, CurrencyDef, DecimalPlaces,
-    Dimensions, DisplayOptions, InvalidDecimalPlaces, NumberBase, RuntimeUnitDef, Value,
-    CURRENCIES, UNITS,
+    Dimensions, DisplayOptions, InvalidDecimalPlaces, IsoFiat, NumberBase, RuntimeUnitDef, Value,
+    CURRENCIES, ISO_FIAT_CODES, UNITS,
 };
 
 // Re-export Decimal for tests and external use

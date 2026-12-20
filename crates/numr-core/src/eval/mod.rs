@@ -90,6 +90,9 @@ fn eval_expr(expr: &Expr, ctx: &EvalContext) -> Value {
             .get_variable(name)
             .cloned()
             .or_else(|| math_constant(name))
+            // An uppercase ISO code that is not a variable or constant: `500 THB`
+            // parses as 500 × THB, and THB stands for one unit of the currency.
+            .or_else(|| Currency::from_iso_code(name).map(|c| Value::currency(Decimal::ONE, c)))
             .unwrap_or_else(|| Value::Error(EvalError::UnknownVariable(name.clone()))),
 
         Expr::BinaryOp { op, left, right } => {
@@ -538,6 +541,31 @@ fn apply_op(op: BinaryOp, l: Decimal, r: Decimal) -> Result<Decimal, EvalError> 
     }
 }
 
+fn convert_currency(
+    amount: Decimal,
+    currency: Currency,
+    target_currency: Currency,
+    ctx: &EvalContext,
+) -> Value {
+    if currency == target_currency {
+        return Value::currency(amount, target_currency);
+    }
+    match ctx.rate_cache.try_get_rate(currency, target_currency) {
+        Ok(Some(rate)) => amount
+            .checked_mul(rate)
+            .map(|amount| Value::currency(amount, target_currency))
+            .unwrap_or_else(|| {
+                error_value(EvalError::Overflow {
+                    operation: "converting currency",
+                })
+            }),
+        Err(error) => error_value(error),
+        Ok(None) => Value::error(format!(
+            "No exchange rate for {currency} to {target_currency}"
+        )),
+    }
+}
+
 fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
     if let Some(base) = NumberBase::parse(target) {
         return eval_number_base_conversion(value, base);
@@ -546,26 +574,7 @@ fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
     // Try as currency first
     if let Some(target_currency) = Currency::parse(target) {
         if let Value::Currency { amount, currency } = value {
-            if currency == target_currency {
-                return Value::currency(amount, target_currency);
-            }
-            match ctx.rate_cache.try_get_rate(currency, target_currency) {
-                Ok(Some(rate)) => {
-                    return amount
-                        .checked_mul(rate)
-                        .map(|amount| Value::currency(amount, target_currency))
-                        .unwrap_or_else(|| {
-                            error_value(EvalError::Overflow {
-                                operation: "converting currency",
-                            })
-                        });
-                }
-                Err(error) => return error_value(error),
-                Ok(None) => {}
-            }
-            return Value::error(format!(
-                "No exchange rate for {currency} to {target_currency}"
-            ));
+            return convert_currency(amount, currency, target_currency, ctx);
         }
     }
 
@@ -596,6 +605,13 @@ fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
             }
             _ => {}
         }
+    }
+
+    // ISO codes come after units, so a code that is also a unit keeps its unit meaning.
+    if let (Some(target_currency), Value::Currency { amount, currency }) =
+        (Currency::from_iso_code(target), &value)
+    {
+        return convert_currency(*amount, *currency, target_currency, ctx);
     }
 
     Value::Error(EvalError::UnknownTarget(target.to_string()))
