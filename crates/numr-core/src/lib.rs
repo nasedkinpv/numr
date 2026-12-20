@@ -30,6 +30,7 @@ use std::str::FromStr;
 
 pub mod cache;
 pub mod catalog;
+pub mod crypto;
 pub mod error;
 pub mod eval;
 pub mod parser;
@@ -48,9 +49,9 @@ pub use error::{EvalError, ParseError, RateError};
 pub use eval::EvalContext;
 pub use parser::{parse_line, try_parse_exact, Ast, BinaryOp, Expr};
 pub use types::{
-    format_currency_value, format_number, CompoundUnit, Currency, CurrencyDef, DecimalPlaces,
-    Dimensions, DisplayOptions, InvalidDecimalPlaces, IsoFiat, NumberBase, RuntimeUnitDef, Value,
-    CURRENCIES, ISO_FIAT_CODES, UNITS,
+    format_currency_value, format_number, CompoundUnit, CryptoCode, Currency, CurrencyDef,
+    DecimalPlaces, Dimensions, DisplayOptions, InvalidDecimalPlaces, IsoFiat, NumberBase,
+    RuntimeUnitDef, Value, CURRENCIES, ISO_FIAT_CODES, UNITS,
 };
 
 // Re-export Decimal for tests and external use
@@ -493,6 +494,40 @@ impl Engine {
             self.eval(line);
         }
         self.lines[start..].to_vec()
+    }
+
+    /// Add a cryptocurrency to this engine only, by its code (2 to 12 letters or
+    /// digits, any case) and optional aliases. Like built-in currencies it is
+    /// recognized in any case, but variables still shadow it, and a code that
+    /// already means something (a currency, unit, function, or keyword) is refused.
+    /// Aliases with another meaning are skipped and reported. Rates for it are
+    /// accepted under its code once registered; which provider supplies them is
+    /// up to the adapter. Registering the same code again adds aliases.
+    pub fn register_crypto(
+        &mut self,
+        code: &str,
+        aliases: &[&str],
+    ) -> Result<crypto::RegisteredCrypto, crypto::CryptoError> {
+        let registered = self.context.crypto.register(code, aliases)?;
+        self.context
+            .rate_cache
+            .add_configured_currency(registered.currency);
+        Ok(registered)
+    }
+
+    /// Cryptocurrencies registered on this engine.
+    #[must_use]
+    pub fn configured_crypto(&self) -> Vec<Currency> {
+        self.context.crypto.currencies()
+    }
+
+    /// Every spelling of the cryptocurrencies registered on this engine,
+    /// lowercase, for syntax highlighting.
+    #[must_use]
+    pub fn configured_crypto_words(&self) -> Vec<String> {
+        let mut words: Vec<String> = self.context.crypto.words().map(str::to_string).collect();
+        words.sort();
+        words
     }
 
     /// Clear all lines and variables

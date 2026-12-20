@@ -4,8 +4,8 @@ use crate::config::Config;
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value};
-use numr_editor::char_to_byte_idx;
-use std::collections::{HashMap, HashSet};
+use numr_editor::{char_to_byte_idx, Names};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ struct Document {
 
 #[derive(Default)]
 struct DocumentRenderState {
-    variable_names: HashSet<String>,
+    variable_names: Names,
     result_texts: Vec<Option<String>>,
     error_texts: Vec<Option<String>>,
     max_result_width: usize,
@@ -149,7 +149,7 @@ impl Document {
         &self.render_state.totals_text
     }
 
-    pub fn variable_names(&self) -> &HashSet<String> {
+    pub fn variable_names(&self) -> &Names {
         &self.render_state.variable_names
     }
 
@@ -339,11 +339,14 @@ impl Document {
         let document = self.engine.evaluate_document(&content);
         self.results = document.lines.into_iter().map(|line| line.value).collect();
 
-        let variable_names = document
-            .variables
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+        let variable_names = Names {
+            variables: document
+                .variables
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect(),
+            currencies: self.engine.configured_crypto_words().into_iter().collect(),
+        };
         let result_texts: Vec<Option<String>> = self
             .results
             .iter()
@@ -440,7 +443,7 @@ impl ViewState {
         self.ensure_cursor_visible(doc, wrap_mode);
     }
 
-    pub fn get_wrapped_height(&self, text: &str, variables: &HashSet<String>) -> usize {
+    pub fn get_wrapped_height(&self, text: &str, variables: &Names) -> usize {
         wrapped_height(text, variables, self.viewport_width)
     }
 
@@ -722,6 +725,8 @@ pub struct App {
     pub show_quit_confirmation: bool,
     load_failed: bool,
     config: Config,
+    /// CoinGecko ids of the `[crypto]` entries registered on the document engine
+    crypto_ids: std::collections::BTreeMap<String, String>,
 }
 
 impl App {
@@ -751,7 +756,14 @@ impl App {
         app.document.display_options = DisplayOptions {
             decimals: app.config.preferences.decimals,
         };
+        // Configured crypto must exist before the cache load, so its cached rates apply.
+        let crypto =
+            numr_core::crypto::apply_crypto_config(&mut app.document.engine, &app.config.crypto);
+        app.crypto_ids = crypto.coingecko_ids;
         app.document.refresh_results();
+        if let Some(warning) = crypto.warnings.first() {
+            app.set_status(warning);
+        }
 
         if let Err(error) = app.document.load_rates_from_cache() {
             app.set_status(&format!("Rates cache error: {error}"));
@@ -839,7 +851,9 @@ impl App {
 
     /// Build fetch configuration for exchange-rate APIs from persisted settings.
     pub fn fetch_config(&self) -> FetchConfig {
-        (&self.config.api).into()
+        let mut fetch = FetchConfig::from(&self.config.api);
+        fetch.extra_coingecko_ids.clone_from(&self.crypto_ids);
+        fetch
     }
 
     /// Update viewport dimensions and keep the cursor visible within them.
@@ -1166,7 +1180,7 @@ impl App {
         self.document.totals_text()
     }
 
-    pub fn variable_names(&self) -> &HashSet<String> {
+    pub fn variable_names(&self) -> &Names {
         self.document.variable_names()
     }
 
@@ -1214,6 +1228,7 @@ impl Default for App {
     fn default() -> Self {
         Self {
             document: Document::default(),
+            crypto_ids: std::collections::BTreeMap::new(),
             view: ViewState::default(),
             mode: InputMode::Normal,
             keybinding_mode: KeybindingMode::Vim,
@@ -1324,12 +1339,12 @@ mod tests {
                     "{source:?}"
                 );
                 assert_eq!(
-                    document.variable_names(),
+                    &document.variable_names().variables,
                     &expected
                         .variables
                         .iter()
                         .map(|(name, _)| name.clone())
-                        .collect::<HashSet<_>>()
+                        .collect::<std::collections::HashSet<_>>()
                 );
                 let mut max_width = 0;
                 for (index, line) in expected.lines.iter().enumerate() {
@@ -1376,7 +1391,7 @@ mod tests {
         document.lines = vec!["1 BTC in USD".into(), String::new()];
         document.recalculate();
         assert!(document.dirty());
-        assert!(document.variable_names().is_empty());
+        assert!(document.variable_names().variables.is_empty());
         assert_eq!(document.results[0].as_decimal(), Some(Decimal::from(42000)));
         assert_eq!(document.results[1], Value::Empty);
         document.refresh_results();
@@ -1429,13 +1444,13 @@ mod tests {
                 let expected = if text.is_empty() || width == 0 {
                     1
                 } else {
-                    Paragraph::new(crate::line_layout::highlight_line(text, &HashSet::new()))
+                    Paragraph::new(crate::line_layout::highlight_line(text, &Names::default()))
                         .wrap(Wrap { trim: false })
                         .line_count(width)
                         .max(1)
                 };
                 assert_eq!(
-                    wrapped_height(text, &HashSet::new(), width as usize),
+                    wrapped_height(text, &Names::default(), width as usize),
                     expected,
                     "width={width}, text={text:?}"
                 );
@@ -1552,7 +1567,7 @@ mod tests {
     fn render_state_is_refreshed_once_with_document_results() {
         let document = Document::from_lines(vec!["tax = 20%".into(), "100 + tax".into()]);
 
-        assert!(document.variable_names().contains("tax"));
+        assert!(document.variable_names().variables.contains("tax"));
         assert_eq!(document.result_text(1), Some("120"));
         assert!(document.max_result_width() >= 3);
     }

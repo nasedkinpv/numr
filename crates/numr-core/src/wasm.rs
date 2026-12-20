@@ -67,6 +67,33 @@ impl WasmEngine {
             .unwrap_or_else(|_| "[]".to_string())
     }
 
+    /// Add a cryptocurrency to this engine only, as the native `[crypto]` config
+    /// does. `aliases_json` is a JSON array of strings (or empty). Returns the
+    /// skipped aliases as a JSON array. Rates for it are then accepted by
+    /// `apply_rates` under its code; the page maps it to a price provider.
+    #[wasm_bindgen]
+    pub fn register_crypto(&mut self, code: &str, aliases_json: &str) -> Result<String, String> {
+        let aliases: Vec<String> = if aliases_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(aliases_json)
+                .map_err(|error| format!("invalid aliases JSON: {error}"))?
+        };
+        let aliases: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        let registered = self
+            .engine
+            .register_crypto(code, &aliases)
+            .map_err(|error| error.to_string())?;
+        serde_json::to_string(&registered.skipped_aliases).map_err(|error| error.to_string())
+    }
+
+    /// Spellings of the cryptocurrencies registered on this engine, newline-separated,
+    /// for `tokenizeWithNames`.
+    #[wasm_bindgen]
+    pub fn configured_crypto_names(&self) -> String {
+        self.engine.configured_crypto_words().join("\n")
+    }
+
     /// Apply exchange rates from a JSON object: {"EUR": 0.92, "BTC": 95000, ...}.
     #[wasm_bindgen]
     pub fn apply_rates(&mut self, rates_json: &str) -> Result<usize, String> {

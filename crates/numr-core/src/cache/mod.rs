@@ -39,6 +39,8 @@ struct CachedRates {
 #[derive(Clone)]
 pub struct RateCache {
     pub(crate) rates: HashMap<(Currency, Currency), Decimal>,
+    /// Cryptocurrencies configured on the owning engine, resolved by code in rate tables
+    configured: Vec<Currency>,
 }
 
 impl RateCache {
@@ -46,7 +48,25 @@ impl RateCache {
     pub fn new() -> Self {
         Self {
             rates: HashMap::new(),
+            configured: Vec::new(),
         }
+    }
+
+    /// Accept rates for a cryptocurrency configured on the owning engine.
+    pub fn add_configured_currency(&mut self, currency: Currency) {
+        if !self.configured.contains(&currency) {
+            self.configured.push(currency);
+        }
+    }
+
+    /// The currency a rate table code stands for: built-in, ISO, or configured.
+    fn resolve(&self, code: &str) -> Option<Currency> {
+        Currency::from_code(code).or_else(|| {
+            self.configured
+                .iter()
+                .copied()
+                .find(|currency| currency.code().eq_ignore_ascii_case(code))
+        })
     }
 
     /// Set an exchange rate
@@ -182,6 +202,7 @@ impl RateCache {
         raw_rates: &HashMap<String, Decimal>,
     ) -> Result<(), RateError> {
         let mut validation_cache = Self::new();
+        validation_cache.configured.clone_from(&self.configured);
         validation_cache.apply_raw_rates(raw_rates)?;
 
         let duration = SystemTime::now()
@@ -191,7 +212,7 @@ impl RateCache {
 
         let supported_rates = raw_rates
             .iter()
-            .filter(|(code, _)| Currency::from_code(code).is_some())
+            .filter(|(code, _)| self.resolve(code).is_some())
             .map(|(code, rate)| (code.clone(), *rate))
             .collect();
         let cached = CachedRates {
@@ -226,7 +247,7 @@ impl RateCache {
         let mut staged = self.clone();
         let mut applied = 0usize;
         for (code, rate) in raw_rates {
-            if let Some(currency) = Currency::from_code(code) {
+            if let Some(currency) = self.resolve(code) {
                 let result = if currency.is_crypto() {
                     // Crypto: 1 TOKEN = X USD
                     staged.try_set_rate(currency, Currency::USD, *rate)

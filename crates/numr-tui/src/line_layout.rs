@@ -2,7 +2,7 @@
 
 use crate::theme as palette;
 use numr_editor::{
-    char_to_byte_idx, expression_prefix, tokenize, tokenize_with_variables, TokenType,
+    char_to_byte_idx, expression_prefix, tokenize, tokenize_with_names, Names, TokenType,
 };
 use ratatui::{
     buffer::{Buffer, CellWidth},
@@ -11,7 +11,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
-use std::{collections::HashSet, ops::Range};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 // This bit is private cursor metadata. It is removed from the frame buffer
@@ -49,7 +49,7 @@ fn wrap_width(width: usize) -> u16 {
     u16::try_from(width).unwrap_or(u16::MAX)
 }
 
-pub(crate) fn wrapped_height(input: &str, variables: &HashSet<String>, width: usize) -> usize {
+pub(crate) fn wrapped_height(input: &str, variables: &Names, width: usize) -> usize {
     if input.is_empty() || width == 0 {
         return 1;
     }
@@ -61,11 +61,7 @@ pub(crate) fn wrapped_height(input: &str, variables: &HashSet<String>, width: us
 }
 
 /// Zero-based wrapped row containing the end of the executable expression.
-pub(crate) fn wrapped_result_row(
-    input: &str,
-    variables: &HashSet<String>,
-    width: usize,
-) -> Option<usize> {
+pub(crate) fn wrapped_result_row(input: &str, variables: &Names, width: usize) -> Option<usize> {
     let expression = expression_prefix(input);
     if expression.is_empty() || width == 0 {
         return None;
@@ -82,7 +78,7 @@ pub(crate) fn wrapped_result_row(
 
 pub(crate) fn measure_wrapped_cursor(
     input: &str,
-    variables: &HashSet<String>,
+    variables: &Names,
     cursor_x: usize,
     width: usize,
 ) -> (usize, usize) {
@@ -110,15 +106,11 @@ pub(crate) fn measure_wrapped_cursor(
         })
 }
 
-pub(crate) fn highlight_line(input: &str, variables: &HashSet<String>) -> Line<'static> {
+pub(crate) fn highlight_line(input: &str, variables: &Names) -> Line<'static> {
     marked_line(input, variables, &LineMarkers::default())
 }
 
-pub(crate) fn marked_line(
-    input: &str,
-    variables: &HashSet<String>,
-    markers: &LineMarkers,
-) -> Line<'static> {
+pub(crate) fn marked_line(input: &str, variables: &Names, markers: &LineMarkers) -> Line<'static> {
     Line::from(tokenize_and_style_with_markers(input, variables, markers))
 }
 
@@ -138,19 +130,19 @@ pub(crate) fn token_color(token_type: TokenType) -> Color {
 }
 
 #[cfg(test)]
-pub(crate) fn tokenize_and_style(input: &str, variables: &HashSet<String>) -> Vec<Span<'static>> {
+pub(crate) fn tokenize_and_style(input: &str, variables: &Names) -> Vec<Span<'static>> {
     tokenize_and_style_with_markers(input, variables, &LineMarkers::default())
 }
 
 fn tokenize_and_style_with_markers(
     input: &str,
-    variables: &HashSet<String>,
+    variables: &Names,
     markers: &LineMarkers,
 ) -> Vec<Span<'static>> {
     let tokens = if variables.is_empty() {
         tokenize(input)
     } else {
-        tokenize_with_variables(input, variables)
+        tokenize_with_names(input, variables)
     };
     let mut byte_offset = 0;
     let mut spans = Vec::with_capacity(tokens.len() + 3);
@@ -348,7 +340,7 @@ mod tests {
 
     #[test]
     fn result_row_ignores_comments_and_trailing_whitespace() {
-        let variables = HashSet::new();
+        let variables = Names::default();
         for (expression, suffix) in [
             ("1 + 2", "   "),
             ("90° to rad", " # trailing comment that wraps"),

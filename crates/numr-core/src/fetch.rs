@@ -4,10 +4,10 @@
 //! It's gated behind the "fetch" feature to keep numr-core WASM-compatible by default.
 
 use crate::error::RateError;
-use crate::types::Currency;
+use crate::types::CURRENCIES;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 pub const DEFAULT_FIAT_RATES_URL: &str = "https://open.er-api.com/v6/latest/USD";
@@ -22,6 +22,9 @@ pub struct FetchConfig {
     pub fiat_rates_fallback_url: Option<String>,
     pub crypto_rates_url: String,
     pub coingecko_api_key: Option<String>,
+    /// CoinGecko ids of cryptocurrencies configured on the engine, by code
+    /// (`HYPE` -> `hyperliquid`). Built-in ones need no entry.
+    pub extra_coingecko_ids: BTreeMap<String, String>,
 }
 
 impl Default for FetchConfig {
@@ -31,6 +34,7 @@ impl Default for FetchConfig {
             fiat_rates_fallback_url: None,
             crypto_rates_url: DEFAULT_CRYPTO_RATES_URL.to_string(),
             coingecko_api_key: None,
+            extra_coingecko_ids: BTreeMap::new(),
         }
     }
 }
@@ -136,10 +140,17 @@ async fn fetch_crypto_prices(
     client: &reqwest::Client,
     config: &FetchConfig,
 ) -> Result<HashMap<String, Decimal>, RateError> {
-    // Get crypto IDs from the currency registry (single source of truth)
-    let crypto_currencies: Vec<_> = Currency::all()
-        .filter(|c| c.is_crypto())
-        .filter_map(|c| c.coingecko_id().map(|id| (id, c.code())))
+    // Built-in crypto ids from the registry, then the configured ones
+    let crypto_currencies: Vec<(&str, &str)> = CURRENCIES
+        .iter()
+        .filter(|d| d.is_crypto)
+        .filter_map(|d| d.coingecko_id.map(|id| (id, d.code)))
+        .chain(
+            config
+                .extra_coingecko_ids
+                .iter()
+                .map(|(code, id)| (id.as_str(), code.as_str())),
+        )
         .collect();
 
     if crypto_currencies.is_empty() {
@@ -163,7 +174,7 @@ async fn fetch_crypto_prices(
     for (coingecko_id, code) in &crypto_currencies {
         if let Some(price) = data.get(*coingecko_id) {
             if let Some(usd) = price.usd {
-                rates.insert(code.to_string(), usd);
+                rates.insert(code.to_ascii_uppercase(), usd);
             }
         }
     }
@@ -470,9 +481,10 @@ mod tests {
     #[test]
     fn test_crypto_currencies_have_coingecko_ids() {
         // Verify that crypto currencies have CoinGecko IDs for fetching
-        let crypto_currencies: Vec<_> = Currency::all()
-            .filter(|c| c.is_crypto())
-            .filter_map(|c| c.coingecko_id().map(|id| (id, c.code())))
+        let crypto_currencies: Vec<_> = CURRENCIES
+            .iter()
+            .filter(|d| d.is_crypto)
+            .filter_map(|d| d.coingecko_id.map(|id| (id, d.code)))
             .collect();
 
         // Should have at least BTC, ETH, SOL

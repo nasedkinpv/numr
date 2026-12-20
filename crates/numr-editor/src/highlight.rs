@@ -261,6 +261,38 @@ pub fn tokenize_with_variables(input: &str, variables: &HashSet<String>) -> Vec<
         .collect()
 }
 
+/// Names a document defines beyond the built-in language: its variables, and
+/// the spellings of the cryptocurrencies configured on its engine (lowercase,
+/// see `Engine::configured_crypto_words`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names {
+    pub variables: HashSet<String>,
+    pub currencies: HashSet<String>,
+}
+
+impl Names {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.variables.is_empty() && self.currencies.is_empty()
+    }
+}
+
+/// Tokenize with a document's variables and configured cryptocurrencies.
+/// Variables win over configured cryptocurrencies, as in evaluation.
+pub fn tokenize_with_names(input: &str, names: &Names) -> Vec<Token> {
+    let mut tokens = tokenize_with_variables(input, &names.variables);
+    if !names.currencies.is_empty() {
+        for token in &mut tokens {
+            if token.token_type == TokenType::Text
+                && names.currencies.contains(&token.text.to_lowercase())
+            {
+                token.token_type = TokenType::Currency;
+            }
+        }
+    }
+    tokens
+}
+
 /// Return the executable prefix of a line, excluding trailing whitespace and comments.
 ///
 /// UI surfaces use this as the semantic anchor for results when a logical line wraps.
@@ -311,6 +343,20 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_crypto_names_highlight_as_currencies_unless_shadowed() {
+        let mut names = Names {
+            currencies: HashSet::from(["hype".to_string(), "hyperliquid".to_string()]),
+            ..Names::default()
+        };
+        let tokens = tokenize_with_names("2 HYPE in usd", &names);
+        assert!(has_token(&tokens, "HYPE", TokenType::Currency));
+        assert!(!has_token(&tokenize("2 hype"), "hype", TokenType::Currency));
+        names.variables.insert("hype".to_string());
+        let tokens = tokenize_with_names("2 hype", &names);
+        assert!(has_token(&tokens, "hype", TokenType::Variable));
+    }
 
     #[test]
     fn iso_codes_highlight_like_they_evaluate() {
