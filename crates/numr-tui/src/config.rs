@@ -42,6 +42,9 @@ pub struct Preferences {
     /// Save a modified document on quit instead of asking for confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub autosave_on_quit: bool,
+    /// Delete documents from the documents popup without asking first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_without_confirmation: bool,
 }
 
 /// File path configuration
@@ -187,6 +190,7 @@ mod tests {
                 debug_mode: true,
                 decimals: Some(DecimalPlaces::new(4).unwrap()),
                 autosave_on_quit: true,
+                delete_without_confirmation: true,
             },
             files: FilesConfig {
                 default_path: Some("~/custom/path.numr".to_string()),

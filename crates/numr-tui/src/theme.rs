@@ -48,3 +48,6 @@ impl Gradient {
 
 /// numr's signature cyan-to-magenta terminal gradient.
 pub const BRAND_GRADIENT: Gradient = Gradient::new((80, 180, 220), (180, 100, 220));
+
+/// Dark, low-contrast background of the selected row in popup lists.
+pub const SELECTION_BG: Color = Color::Rgb(48, 52, 72);

@@ -14,9 +14,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use directories::ProjectDirs;
+
 use crate::persistence::atomic_write;
 
 pub const EXTENSION: &str = "numr";
+
+/// Folder of the named documents: `<config dir>/numr/docs`.
+pub fn docs_dir() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "numr").map(|dirs| dirs.config_dir().join("docs"))
+}
 
 #[derive(Debug)]
 pub enum LibraryError {
