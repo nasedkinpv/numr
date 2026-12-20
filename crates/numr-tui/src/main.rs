@@ -2,6 +2,9 @@
 
 mod app;
 mod config;
+// Used by the document operations of `App`; the documents popup is a separate change.
+#[cfg_attr(not(test), allow(dead_code))]
+mod documents;
 mod handlers;
 mod line_layout;
 mod persistence;

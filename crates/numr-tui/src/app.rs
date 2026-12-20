@@ -1,6 +1,7 @@
 //! Application state and logic
 
 use crate::config::Config;
+use crate::documents::{Library, LibraryError};
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value};
@@ -184,13 +185,30 @@ impl Document {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// Switch to another file. On a load error nothing changes: the previous
+    /// file stays open, so a later save cannot overwrite the unreadable one.
+    pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        let previous = self.path.replace(path);
+        let result = self.load();
+        if result.is_err() {
+            self.path = previous;
+        }
+        result
+    }
+
+    /// The file contents a save writes.
+    pub fn contents(&self) -> String {
+        let mut contents = self.lines.join("\n");
+        contents.push('\n');
+        contents
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
         let path = self.path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "document has no save path")
         })?;
-        let mut contents = self.lines.join("\n");
-        contents.push('\n');
-        atomic_write(path, contents.as_bytes())?;
+        atomic_write(path, self.contents().as_bytes())?;
         self.dirty = false;
         Ok(())
     }
@@ -703,6 +721,52 @@ impl Default for ViewState {
     }
 }
 
+/// What a document operation does with unsaved changes of the open document.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsavedChanges {
+    /// Keep the modified document open and fail with `DocumentError::Unsaved`
+    Refuse,
+    /// Drop the changes
+    Discard,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug)]
+pub enum DocumentError {
+    /// The open document has unsaved changes
+    Unsaved,
+    /// The operation does not apply to the open document
+    Open,
+    Library(LibraryError),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DocumentError::Unsaved => f.write_str("the open document has unsaved changes"),
+            DocumentError::Open => f.write_str("the document is open"),
+            DocumentError::Library(error) => write!(f, "{error}"),
+            DocumentError::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DocumentError {}
+
+impl From<LibraryError> for DocumentError {
+    fn from(error: LibraryError) -> Self {
+        DocumentError::Library(error)
+    }
+}
+
+impl From<io::Error> for DocumentError {
+    fn from(error: io::Error) -> Self {
+        DocumentError::Io(error)
+    }
+}
+
 pub struct App {
     document: Document,
     view: ViewState,
@@ -1210,6 +1274,91 @@ impl App {
     }
 }
 
+/// Document operations, independent of any UI. Not wired to keys yet: the
+/// documents popup that uses them is a separate change.
+#[cfg_attr(not(test), allow(dead_code))]
+impl App {
+    /// Open another document. With `UnsavedChanges::Refuse`, a modified document
+    /// stays open and `DocumentError::Unsaved` is returned: save it, or retry with
+    /// `UnsavedChanges::Discard`. On a load error the current document stays open.
+    pub fn open_document(
+        &mut self,
+        path: PathBuf,
+        unsaved: UnsavedChanges,
+    ) -> Result<(), DocumentError> {
+        if self.document.path() == Some(path.as_path()) {
+            return Ok(());
+        }
+        self.check_unsaved(unsaved)?;
+        self.document.open(path)?;
+        // The file that failed to load, if any, is no longer the open one.
+        self.load_failed = false;
+        self.view.move_to_first_line(&self.document, self.wrap_mode);
+        Ok(())
+    }
+
+    /// Create an empty document called `name` in `library` and open it.
+    /// Never overwrites an existing document.
+    pub fn create_document(
+        &mut self,
+        library: &Library,
+        name: &str,
+        unsaved: UnsavedChanges,
+    ) -> Result<PathBuf, DocumentError> {
+        self.check_unsaved(unsaved)?;
+        let path = library.write_new(name, b"")?;
+        self.open_document(path.clone(), UnsavedChanges::Discard)?;
+        Ok(path)
+    }
+
+    /// Save the open document as a new document called `name` in `library` and
+    /// keep editing it there; the previous file is left as it was last saved.
+    /// Never overwrites an existing document.
+    pub fn save_document_as(
+        &mut self,
+        library: &Library,
+        name: &str,
+    ) -> Result<PathBuf, DocumentError> {
+        let path = library.write_new(name, self.document.contents().as_bytes())?;
+        self.document.path = Some(path.clone());
+        self.document.dirty = false;
+        self.load_failed = false;
+        Ok(path)
+    }
+
+    /// Rename a document of `library`; the open document keeps being edited
+    /// under its new name. Never overwrites an existing document.
+    pub fn rename_document(
+        &mut self,
+        library: &Library,
+        path: &Path,
+        name: &str,
+    ) -> Result<PathBuf, DocumentError> {
+        let renamed = library.rename(path, name)?;
+        if self.document.path() == Some(path) {
+            self.document.path = Some(renamed.clone());
+        }
+        Ok(renamed)
+    }
+
+    /// Delete a document of `library`. The open document cannot be deleted:
+    /// open another one first.
+    pub fn delete_document(&mut self, library: &Library, path: &Path) -> Result<(), DocumentError> {
+        if self.document.path() == Some(path) {
+            return Err(DocumentError::Open);
+        }
+        library.delete(path)?;
+        Ok(())
+    }
+
+    fn check_unsaved(&self, unsaved: UnsavedChanges) -> Result<(), DocumentError> {
+        if unsaved == UnsavedChanges::Refuse && self.is_dirty() {
+            return Err(DocumentError::Unsaved);
+        }
+        Ok(())
+    }
+}
+
 impl Default for App {
     fn default() -> Self {
         Self {
@@ -1661,5 +1810,77 @@ mod tests {
 
         app.document.refresh_results();
         assert!(app.is_dirty());
+    }
+
+    #[test]
+    fn document_operations_protect_unsaved_changes_and_never_overwrite() {
+        let directory = temporary_directory("document-operations");
+        let library = Library::new(directory.join("docs"));
+        let start = directory.join("default.numr");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&start, "10 eur\n").unwrap();
+        let mut app = App::new(Some(start.clone()), Config::default());
+
+        // Unsaved changes block switching until saved or discarded.
+        app.insert_char('+');
+        assert!(matches!(
+            app.create_document(&library, "trip", UnsavedChanges::Refuse),
+            Err(DocumentError::Unsaved)
+        ));
+        assert!(!library.dir().join("trip.numr").exists());
+        assert_eq!(app.path(), Some(start.as_path()));
+
+        // Save as copies the edits to a new document and keeps editing it there.
+        let budget = app.save_document_as(&library, "budget").unwrap();
+        assert_eq!(fs::read_to_string(&budget).unwrap(), "+10 eur\n");
+        assert_eq!(fs::read_to_string(&start).unwrap(), "10 eur\n");
+        assert_eq!(app.path(), Some(budget.as_path()));
+        assert!(!app.is_dirty());
+        assert!(matches!(
+            app.save_document_as(&library, "budget"),
+            Err(DocumentError::Library(LibraryError::AlreadyExists(_)))
+        ));
+
+        // Create opens an empty document; discarding drops the edits.
+        app.insert_char('1');
+        let trip = app
+            .create_document(&library, "trip", UnsavedChanges::Discard)
+            .unwrap();
+        assert_eq!(app.path(), Some(trip.as_path()));
+        assert_eq!(app.lines(), [""]);
+        assert_eq!(fs::read_to_string(&budget).unwrap(), "+10 eur\n");
+
+        // Renaming the open document keeps editing it under the new name;
+        // renaming onto another document fails and changes nothing.
+        assert!(app.rename_document(&library, &trip, "budget").is_err());
+        let travel = app.rename_document(&library, &trip, "travel").unwrap();
+        assert_eq!(app.path(), Some(travel.as_path()));
+        app.insert_char('5');
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&travel).unwrap(), "5\n");
+
+        // The open document cannot be deleted; others can.
+        assert!(matches!(
+            app.delete_document(&library, &travel),
+            Err(DocumentError::Open)
+        ));
+        app.open_document(budget.clone(), UnsavedChanges::Refuse)
+            .unwrap();
+        assert_eq!(app.lines(), ["+10 eur"]);
+        assert_eq!((app.cursor_x(), app.cursor_y()), (0, 0));
+        app.delete_document(&library, &travel).unwrap();
+        assert!(!travel.exists());
+
+        // A document that cannot be read leaves the open one in place.
+        let unreadable = library.dir().join("broken.numr");
+        fs::create_dir_all(&unreadable).unwrap();
+        assert!(matches!(
+            app.open_document(unreadable, UnsavedChanges::Refuse),
+            Err(DocumentError::Io(_))
+        ));
+        assert_eq!(app.path(), Some(budget.as_path()));
+        assert_eq!(app.lines(), ["+10 eur"]);
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }
