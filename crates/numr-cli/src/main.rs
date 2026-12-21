@@ -9,9 +9,80 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser};
-use numr_core::{DisplayOptions, Engine, Value};
+use numr_core::refresh::RefreshPolicy;
+use numr_core::{DisplayOptions, Engine, FetchConfig, Value};
+
+/// Fetches exchange rates lazily: only before evaluating text that names a currency,
+/// and only when the shared refresh policy says the loaded rates are too old for it.
+struct RateRefresher {
+    fetch: FetchConfig,
+    policy: RefreshPolicy,
+    updated_at: Option<Instant>,
+    last_failure: Option<Instant>,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl RateRefresher {
+    fn new(fetch: FetchConfig, cache_age: Option<u64>) -> Self {
+        let updated_at =
+            cache_age.and_then(|age| Instant::now().checked_sub(Duration::from_secs(age)));
+        Self {
+            fetch,
+            policy: RefreshPolicy::default(),
+            updated_at,
+            last_failure: None,
+            runtime: None,
+        }
+    }
+
+    fn ensure_fresh(&mut self, engine: &mut Engine, text: &str) {
+        let due = self.policy.is_due(
+            numr_editor::rate_needs(text),
+            self.updated_at.map(|at| at.elapsed()),
+            self.last_failure.map(|at| at.elapsed()),
+        );
+        if !due {
+            return;
+        }
+        if self.runtime.is_none() {
+            match tokio::runtime::Runtime::new() {
+                Ok(runtime) => self.runtime = Some(runtime),
+                Err(error) => {
+                    eprintln!("Warning: failed to start the rate fetcher: {error}");
+                    self.last_failure = Some(Instant::now());
+                    return;
+                }
+            }
+        }
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        match runtime.block_on(numr_core::fetch_rates_with_config(&self.fetch)) {
+            Ok(result) => match engine.apply_raw_rates(&result.rates) {
+                Ok(_) => {
+                    self.updated_at = Some(Instant::now());
+                    if let Err(error) = engine.save_rates_to_cache(&result.rates) {
+                        eprintln!("Warning: failed to persist the exchange-rate cache: {error}");
+                    }
+                    if let Some(warning) = result.warning {
+                        eprintln!("Warning: {warning}");
+                    }
+                }
+                Err(error) => {
+                    self.last_failure = Some(Instant::now());
+                    eprintln!("Warning: rejected exchange rates: {error}");
+                }
+            },
+            Err(error) => {
+                self.last_failure = Some(Instant::now());
+                eprintln!("Warning: {error}");
+            }
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "numr-cli", version)]
@@ -50,11 +121,11 @@ fn main() -> io::Result<()> {
     }
 
     let mut engine = Engine::new();
-    let cache_loaded = match engine.load_rates_from_cache() {
-        Ok(loaded) => loaded,
+    let cache_age = match engine.load_rates_from_cache_with_age() {
+        Ok(age) => age,
         Err(error) => {
             eprintln!("Warning: failed to load the exchange-rate cache: {error}");
-            false
+            None
         }
     };
 
@@ -65,45 +136,32 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    // Fetch fresh rates if the explicit cache load found no usable entry.
-    if !cache_loaded {
-        let rt = tokio::runtime::Runtime::new()?;
-        match rt.block_on(numr_core::fetch_rates_with_config(&settings.fetch)) {
-            Ok(result) => match engine.apply_raw_rates(&result.rates) {
-                Ok(_) => {
-                    if let Err(error) = engine.save_rates_to_cache(&result.rates) {
-                        eprintln!("Warning: failed to persist the exchange-rate cache: {error}");
-                    }
-                    if let Some(warning) = result.warning {
-                        eprintln!("Warning: {warning}");
-                    }
-                }
-                Err(error) => eprintln!("Warning: rejected exchange rates: {error}"),
-            },
-            Err(e) => eprintln!("Warning: {e}"),
-        }
-    }
+    // Rates are fetched lazily, right before the first input that names a currency.
+    let mut rates = RateRefresher::new(settings.fetch.clone(), cache_age);
 
     // Determine input source
     // File mode defaults to verbose (aligned output), everything else to quiet
     if let Some(expr) = &args.expression {
         // Single expression mode
+        rates.ensure_fresh(&mut engine, expr);
         eval_and_print(&mut engine, expr, !args.verbose, options);
     } else if let Some(path) = &args.file {
         // File mode — verbose by default
         let content = std::fs::read_to_string(path)?;
+        rates.ensure_fresh(&mut engine, &content);
         let document = engine.evaluate_document(&content);
         for line in document.lines {
             print_evaluated(&line.input, &line.value, false, options);
         }
     } else if args.interactive {
         // Interactive REPL
-        run_repl(&mut engine, options)?;
+        run_repl(&mut engine, &mut rates, options)?;
     } else if !io::stdin().is_terminal() {
         // Pipe mode (stdin is not a tty)
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             let line = line?;
+            rates.ensure_fresh(&mut engine, &line);
             eval_and_print(&mut engine, &line, !args.verbose, options);
         }
     } else {
@@ -144,7 +202,11 @@ fn print_evaluated(input: &str, result: &Value, quiet: bool, options: DisplayOpt
     }
 }
 
-fn run_repl(engine: &mut Engine, options: DisplayOptions) -> io::Result<()> {
+fn run_repl(
+    engine: &mut Engine,
+    rates: &mut RateRefresher,
+    options: DisplayOptions,
+) -> io::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
@@ -186,6 +248,7 @@ fn run_repl(engine: &mut Engine, options: DisplayOptions) -> io::Result<()> {
             _ => {}
         }
 
+        rates.ensure_fresh(engine, line);
         eval_and_print(engine, line, true, options);
     }
 
