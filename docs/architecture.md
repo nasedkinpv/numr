@@ -79,6 +79,8 @@ The evaluator uses checked Decimal operations on user-controlled paths so invali
 
 `catalog` is the source of truth for `BUILTIN_FUNCTIONS`, `KEYWORDS`, `MATH_CONSTANTS`, `ANSWER_ALIASES`, and `currency_catalog()`. The editor and web rate provider consume this metadata rather than maintaining independent language tables.
 
+The currency registry is immutable: the built-in `CURRENCIES` (parsed with their symbols and aliases) and the ISO 4217 codes in `ISO_FIAT_CODES` (`Currency::Iso`). ISO codes are not part of the grammar: `500 THB` parses as `500 × THB`, and evaluation resolves `THB` to one unit of the currency only when it is not a variable or constant, while the parser has already given units precedence. Conversion targets try built-in currencies, units, and then ISO codes. Rate tables and caches resolve codes with `Currency::from_code`.
+
 ### `numr-editor`
 
 `numr-editor` owns UI-agnostic semantic tokenization and small UTF-8 text primitives such as character-to-byte index conversion. It does not own an editable buffer or document state. Native and WASM frontends supply their known variable names to `tokenize_with_variables` when they need semantic variable highlighting.

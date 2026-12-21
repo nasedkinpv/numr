@@ -197,6 +197,12 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 TokenType::Unit
             } else if CURRENCY_WORDS.contains(&lower) {
                 TokenType::Currency
+            } else if assignment_var != Some(word.as_str())
+                && Currency::from_iso_code(&word).is_some()
+            {
+                // Exact uppercase ISO code that is not a unit; a variable of the
+                // same name takes over in `tokenize_with_variables`.
+                TokenType::Currency
             } else if assignment_var == Some(word.as_str()) {
                 // Variable being defined
                 TokenType::Variable
@@ -243,7 +249,11 @@ pub fn tokenize_with_variables(input: &str, variables: &HashSet<String>) -> Vec<
     tokenize(input)
         .into_iter()
         .map(|mut token| {
-            if token.token_type == TokenType::Text && variables.contains(&token.text) {
+            let shadowed_iso = token.token_type == TokenType::Currency
+                && Currency::from_iso_code(&token.text).is_some();
+            if (token.token_type == TokenType::Text || shadowed_iso)
+                && variables.contains(&token.text)
+            {
                 token.token_type = TokenType::Variable;
             }
             token
@@ -301,6 +311,18 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_codes_highlight_like_they_evaluate() {
+        let tokens = tokenize("500 THB in EUR");
+        assert!(has_token(&tokens, "THB", TokenType::Currency));
+        assert!(!has_token(&tokenize("1 thb"), "thb", TokenType::Currency));
+        assert!(has_token(&tokenize("1 CUP in L"), "CUP", TokenType::Unit));
+        let variables = HashSet::from(["MAD".to_string()]);
+        let tokens = tokenize_with_variables("2 MAD", &variables);
+        assert!(has_token(&tokens, "MAD", TokenType::Variable));
+        assert!(has_token(&tokenize("MAD = 7"), "MAD", TokenType::Variable));
+    }
 
     /// Helper to find a token by text
     fn find_token<'a>(tokens: &'a [Token], text: &str) -> Option<&'a Token> {

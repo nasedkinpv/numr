@@ -162,10 +162,10 @@ fn test_rub_and_ils_currencies() {
 }
 
 #[test]
-fn test_all_currencies_have_default_rates() {
+fn test_all_builtin_currencies_have_default_rates() {
     let mut engine = Engine::new();
 
-    for currency in currency_catalog() {
+    for currency in numr_core::CURRENCIES {
         let expression = format!("1 {} in USD", currency.code);
         assert!(
             engine.eval(&expression).as_decimal().is_some(),
@@ -410,4 +410,44 @@ fn test_complex_rub_calculation_with_percentage() {
     // 558000 * 0.039 = 21762
     assert_eq!(result.as_decimal(), Some(d("21762")));
     assert_eq!(result.to_string(), "₪21762.00");
+}
+
+#[test]
+fn iso_currencies_convert_with_live_rates() {
+    let mut engine = Engine::new();
+    assert!(currency_catalog()
+        .iter()
+        .any(|currency| currency.code == "THB"));
+    // No built-in default rate for ISO codes.
+    assert!(engine.eval("400 THB in USD").as_decimal().is_none());
+
+    let rates = std::collections::HashMap::from([
+        ("THB".to_string(), d("40")),
+        ("MAD".to_string(), d("10")),
+    ]);
+    engine.apply_raw_rates(&rates).unwrap();
+    assert_eq!(engine.eval("400 THB in USD").as_decimal(), Some(d("10")));
+    assert_eq!(engine.eval("10 USD in THB").to_string(), "THB400.00");
+    assert_eq!(
+        engine.eval("100 MAD + 400 THB in USD").as_decimal(),
+        Some(d("20"))
+    );
+    // Lowercase spellings keep their old meaning.
+    assert!(engine.eval("1 thb in usd").as_decimal().is_none());
+}
+
+#[test]
+fn iso_codes_never_change_existing_meanings() {
+    let mut engine = Engine::new();
+    let rates = std::collections::HashMap::from([
+        ("CUP".to_string(), d("24")),
+        ("MAD".to_string(), d("10")),
+    ]);
+    engine.apply_raw_rates(&rates).unwrap();
+    // `CUP` is also the volume unit: units win.
+    assert_eq!(engine.eval("1 CUP in L").to_string(), "0.24 L");
+    // A variable shadows an ISO code.
+    engine.eval("MAD = 7");
+    assert_eq!(engine.eval("2 MAD").to_string(), "14");
+    assert_eq!(engine.eval("MAD").to_string(), "7");
 }

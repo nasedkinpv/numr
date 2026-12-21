@@ -128,6 +128,18 @@ By contrast, `round(x, n)` changes the value, rounding to 0–28 decimal places 
 
 Web integrations can set presentation precision with `WasmEngine.set_decimal_places(4)` and reset it with `WasmEngine.set_decimal_places(undefined)`. They do not read native config; the separate web frontend owns its settings and persistence.
 
+### Currencies
+
+Built-in currencies (see the README table) accept their symbol, code, and aliases in any case: `$100`, `100 usd`, `100 dollars`.
+
+Every other ISO 4217 fiat code the fiat source publishes also works, written as the **exact uppercase code**: `500 THB in EUR`, `1000 HUF + 5 eur`. Such a code is used only where the word has no other meaning, so existing documents keep their results:
+
+- lowercase spellings are not currencies (`1 thb` is still an unknown name);
+- units win: `CUP` and `cup` are both the volume unit, so `1 CUP in L` is `0.24 L`;
+- variables and constants win: after `MAD = 7`, `2 MAD` is `14`.
+
+These currencies have no built-in default rate: they convert once live rates are loaded from the cache or the fiat source.
+
 ### Exchange rates
 
 Native adapters explicitly load and share `rates.json` in the config directory, with a 1-hour expiry and atomic cache replacement:

@@ -191,7 +191,7 @@ impl RateCache {
 
         let supported_rates = raw_rates
             .iter()
-            .filter(|(code, _)| code.parse::<Currency>().is_ok())
+            .filter(|(code, _)| Currency::from_code(code).is_some())
             .map(|(code, rate)| (code.clone(), *rate))
             .collect();
         let cached = CachedRates {
@@ -226,7 +226,7 @@ impl RateCache {
         let mut staged = self.clone();
         let mut applied = 0usize;
         for (code, rate) in raw_rates {
-            if let Ok(currency) = code.parse::<Currency>() {
+            if let Some(currency) = Currency::from_code(code) {
                 let result = if currency.is_crypto() {
                     // Crypto: 1 TOKEN = X USD
                     staged.try_set_rate(currency, Currency::USD, *rate)

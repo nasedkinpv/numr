@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::LazyLock;
 
 /// Currency metadata - single source of truth for each currency
 pub struct CurrencyDef {
@@ -343,8 +344,51 @@ pub static CURRENCIES: &[CurrencyDef] = &[
     },
 ];
 
-/// Supported currencies
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// ISO 4217 codes with live fiat rates and no built-in definition.
+///
+/// They have no symbol, alias or default rate, and are resolved only where a
+/// word has no other meaning: an exact uppercase code that is not a variable,
+/// constant, or unit (`500 THB in EUR`). `cup` and `CUP` therefore stay the
+/// volume unit, and a variable named `MAD` keeps shadowing the Moroccan dirham.
+pub const ISO_FIAT_CODES: &[&str] = &[
+    "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD",
+    "BIF", "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CDF", "CLP", "COP",
+    "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "FJD", "FKP",
+    "GEL", "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "IQD",
+    "IRR", "ISK", "JMD", "JOD", "KES", "KGS", "KHR", "KMF", "KWD", "KYD", "LAK", "LBP", "LKR",
+    "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR",
+    "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN",
+    "PGK", "PHP", "PKR", "PYG", "QAR", "RON", "RSD", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK",
+    "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SYP", "SZL", "THB", "TJS", "TMT", "TND",
+    "TOP", "TRY", "TTD", "TWD", "TZS", "UGX", "UYU", "UZS", "VES", "VND", "VUV", "WST", "XAF",
+    "XCD", "XCG", "XDR", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG",
+];
+
+/// Immutable definitions of `ISO_FIAT_CODES`, built once on first use.
+static ISO_FIAT_DEFS: LazyLock<Vec<CurrencyDef>> = LazyLock::new(|| {
+    ISO_FIAT_CODES
+        .iter()
+        .enumerate()
+        .map(|(index, code)| CurrencyDef {
+            currency: Currency::Iso(IsoFiat(index as u8)),
+            symbol: code,
+            code,
+            aliases: &[],
+            symbol_after: false,
+            display_precision: FIAT_DISPLAY_PRECISION,
+            is_crypto: false,
+            coingecko_id: None,
+        })
+        .collect()
+});
+
+/// Index of an ISO 4217 code in `ISO_FIAT_CODES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IsoFiat(u8);
+
+/// Supported currencies: the built-in ones, plus the ISO 4217 fiat codes in
+/// `ISO_FIAT_CODES`. Serialized as the currency code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Currency {
     // Fiat
     USD,
@@ -378,15 +422,36 @@ pub enum Currency {
     AVAX,
     MATIC,
     TON,
+    /// An ISO 4217 fiat currency without a built-in definition
+    Iso(IsoFiat),
 }
 
 impl Currency {
     /// Get the currency definition
     pub fn def(&self) -> &'static CurrencyDef {
-        CURRENCIES
+        match self {
+            Currency::Iso(IsoFiat(index)) => &ISO_FIAT_DEFS[usize::from(*index)],
+            _ => CURRENCIES
+                .iter()
+                .find(|d| d.currency == *self)
+                .expect("All currencies must have definitions"),
+        }
+    }
+
+    /// The ISO 4217 currency with this exact uppercase code, if it has no
+    /// built-in definition. Evaluation uses it only for words that are not a
+    /// variable, constant, or unit.
+    pub fn from_iso_code(code: &str) -> Option<Currency> {
+        ISO_FIAT_CODES
             .iter()
-            .find(|d| d.currency == *self)
-            .expect("All currencies must have definitions")
+            .position(|candidate| *candidate == code)
+            .map(|index| Currency::Iso(IsoFiat(index as u8)))
+    }
+
+    /// A built-in currency by symbol, code or alias, or an ISO currency by its
+    /// exact code. Used for rate tables and caches keyed by currency code.
+    pub fn from_code(code: &str) -> Option<Currency> {
+        Currency::parse(code).or_else(|| Currency::from_iso_code(code))
     }
 
     /// Get the currency symbol
@@ -447,15 +512,32 @@ impl Currency {
             .map(|d| d.currency)
     }
 
-    /// Iterator over all currencies
+    /// Iterator over all currencies: built-in first, then ISO codes
     pub fn all() -> impl Iterator<Item = Currency> {
-        CURRENCIES.iter().map(|d| d.currency)
+        CURRENCIES
+            .iter()
+            .map(|d| d.currency)
+            .chain((0..ISO_FIAT_CODES.len()).map(|index| Currency::Iso(IsoFiat(index as u8))))
     }
 }
 
 impl fmt::Display for Currency {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.code())
+    }
+}
+
+impl Serialize for Currency {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for Currency {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Currency::from_code(&code)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown currency: {code}")))
     }
 }
 
@@ -486,9 +568,33 @@ mod tests {
     fn test_all_currencies_have_defs() {
         for currency in Currency::all() {
             let def = currency.def();
+            assert_eq!(def.currency, currency);
             assert!(!def.symbol.is_empty());
             assert!(!def.code.is_empty());
-            assert!(!def.aliases.is_empty());
         }
+        assert!(CURRENCIES.iter().all(|def| !def.aliases.is_empty()));
+    }
+
+    #[test]
+    fn iso_codes_are_exact_uppercase_and_distinct_from_builtins() {
+        assert!(ISO_FIAT_CODES.len() < usize::from(u8::MAX));
+        for code in ISO_FIAT_CODES {
+            assert!(Currency::parse(code).is_none(), "{code} is built in");
+            let currency = Currency::from_iso_code(code).unwrap();
+            assert_eq!(currency.code(), *code);
+            assert!(!currency.is_crypto());
+            assert_eq!(Currency::from_code(code), Some(currency));
+        }
+        assert_eq!(Currency::from_iso_code("thb"), None);
+        assert_eq!(Currency::from_iso_code("USD"), None);
+        assert_eq!(Currency::from_code("usd"), Some(Currency::USD));
+    }
+
+    #[test]
+    fn currencies_serialize_as_codes() {
+        let thb = Currency::from_iso_code("THB").unwrap();
+        assert_eq!(serde_json::to_string(&Currency::EUR).unwrap(), "\"EUR\"");
+        assert_eq!(serde_json::to_string(&thb).unwrap(), "\"THB\"");
+        assert_eq!(serde_json::from_str::<Currency>("\"THB\"").unwrap(), thb);
     }
 }

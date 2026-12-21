@@ -162,6 +162,8 @@ See [example.numr](example.numr) for a complete, executable tour of arithmetic, 
 | Fiat | `$`/`USD`, `€`/`EUR`, `£`/`GBP`, `¥`/`JPY`, `CHF`, `CNY`, `CAD`, `AUD`, `₹`/`INR`, `₩`/`KRW`, `₽`/`RUB`, `₪`/`ILS`, `zł`/`PLN`, `₴`/`UAH`, `₸`/`KZT` |
 | Crypto | `₿`/`BTC`, `Ξ`/`ETH`, `◎`/`SOL`, `₮`/`USDT`, `USDC`, `BNB`, `XRP`, `₳`/`ADA`, `Ð`/`DOGE`, `DOT`, `Ł`/`LTC`, `LINK`, `AVAX`, `MATIC`, `TON` |
 
+Other ISO 4217 fiat codes work in uppercase once live rates are loaded (`500 THB in EUR`); see [Currencies](docs/user-guide.md#currencies).
+
 ## Configuration
 
 Native settings, `default.numr`, and the shared 1-hour rate cache live in the OS config directory. Set `[preferences] decimals` in `config.toml` for display-only precision; web settings are separate. See the [user guide](docs/user-guide.md#configuration) for paths, the full config example, precision semantics, and each frontend's cache/network policy.
