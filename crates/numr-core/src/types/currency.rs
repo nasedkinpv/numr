@@ -443,8 +443,8 @@ impl Currency {
     /// variable, constant, or unit.
     pub fn from_iso_code(code: &str) -> Option<Currency> {
         ISO_FIAT_CODES
-            .iter()
-            .position(|candidate| *candidate == code)
+            .binary_search(&code)
+            .ok()
             .map(|index| Currency::Iso(IsoFiat(index as u8)))
     }
 
@@ -456,9 +456,11 @@ impl Currency {
 
     /// Existing unit names such as CUP take precedence over new ISO codes.
     pub(crate) fn conversion_target(target: &str) -> Option<Self> {
-        Self::parse(target).or_else(|| {
-            Self::from_iso_code(target).filter(|_| super::unit::parse_unit(target).is_none())
-        })
+        Self::parse(target).or_else(|| Self::iso_identifier(target))
+    }
+
+    pub(crate) fn iso_identifier(name: &str) -> Option<Self> {
+        Self::from_iso_code(name).filter(|_| super::unit::parse_unit(name).is_none())
     }
 
     /// Get the currency symbol
@@ -585,6 +587,7 @@ mod tests {
     #[test]
     fn iso_codes_are_exact_uppercase_and_distinct_from_builtins() {
         assert!(ISO_FIAT_CODES.len() < usize::from(u8::MAX));
+        assert!(ISO_FIAT_CODES.windows(2).all(|pair| pair[0] < pair[1]));
         for code in ISO_FIAT_CODES {
             assert!(Currency::parse(code).is_none(), "{code} is built in");
             let currency = Currency::from_iso_code(code).unwrap();

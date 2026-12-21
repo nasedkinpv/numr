@@ -77,6 +77,9 @@ pub async fn fetch_rates_with_config(config: &FetchConfig) -> Result<FetchResult
     );
     let (mut rates, mut warnings) = fiat_result?;
 
+    // Fiat quotes use the inverse convention. Never accept a crypto price
+    // from that endpoint, even when the crypto request fails.
+    rates.retain(|code, _| !Currency::from_code(code).is_some_and(|c| c.is_crypto()));
     match crypto_result {
         Ok(crypto_rates) => rates.extend(crypto_rates),
         Err(e) => warnings.push(format!("crypto rates unavailable: {e}")),
@@ -330,6 +333,18 @@ mod tests {
         assert_eq!(rates.get("RUB"), Some(&Decimal::from(92)));
         assert!(warnings.is_empty());
         assert_eq!(fallback.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_crypto_fetch_does_not_import_inverse_fiat_quotes() {
+        let fiat = StubServer::start("200 OK", r#"{"rates":{"EUR":0.92,"BTC":0.00001}}"#);
+        let crypto = StubServer::start("503 Service Unavailable", "");
+        let mut config = fiat_config(&fiat.url, None);
+        config.crypto_rates_url = crypto.url.clone();
+        let result = fetch_rates_with_config(&config).await.unwrap();
+        assert!(result.rates.contains_key("EUR"));
+        assert!(!result.rates.contains_key("BTC"));
+        assert!(result.warning.unwrap().contains("crypto rates unavailable"));
     }
 
     #[tokio::test]

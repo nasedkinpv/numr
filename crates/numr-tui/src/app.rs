@@ -899,8 +899,9 @@ impl App {
 
     /// Time until the shared refresh policy wants new rates for this document.
     fn rates_next_check(&self) -> Option<Duration> {
-        RefreshPolicy::default().next_check(
+        RefreshPolicy::default().next_check_for_snapshot(
             self.document.engine.rate_needs(),
+            self.document.engine.rate_snapshot(),
             self.rates_updated_at.map(|at| at.elapsed()),
             self.last_rate_failure.map(|at| at.elapsed()),
         )
@@ -915,6 +916,10 @@ impl App {
 
     /// Whole minutes since the rates in use were fetched.
     pub fn rates_age_minutes(&self) -> Option<u64> {
+        let engine = &self.document.engine;
+        if !engine.rate_snapshot().covers(engine.rate_needs()) {
+            return None;
+        }
         self.rates_updated_at.map(|at| at.elapsed().as_secs() / 60)
     }
 
@@ -1686,6 +1691,14 @@ mod tests {
             app.status_message.as_deref(),
             Some("Rates partial: crypto rates unavailable: 403 Forbidden")
         );
+        app.set_lines_for_test(vec!["1 BTC in EUR".to_string()]);
+        assert_eq!(app.rates_age_minutes(), None);
+        assert!(!app.rates_refresh_due());
+        app.rates_updated_at = Instant::now().checked_sub(Duration::from_secs(61));
+        assert!(app.rates_refresh_due());
+        app.set_lines_for_test(vec!["1 EUR in USD".to_string()]);
+        assert!(!app.rates_refresh_due());
+        assert_eq!(app.rates_age_minutes(), Some(1));
     }
 
     #[test]
@@ -1720,7 +1733,10 @@ mod tests {
         app.set_lines_for_test(vec!["100 usd in eur".to_string()]);
         assert!(app.rates_refresh_due(), "currency without live rates");
 
-        app.rates_updated_at = Some(Instant::now());
+        app.update_rates(Ok(numr_core::FetchResult {
+            rates: HashMap::from([("EUR".into(), Decimal::ONE), ("BTC".into(), Decimal::ONE)]),
+            warning: None,
+        }));
         assert!(!app.rates_refresh_due(), "fresh rates");
         assert_eq!(app.rates_age_minutes(), Some(0));
 

@@ -15,6 +15,16 @@ pub struct RateNeeds {
 }
 
 impl RateNeeds {
+    pub const ALL: Self = Self {
+        fiat: true,
+        crypto: true,
+    };
+
+    #[must_use]
+    pub fn covers(self, needs: Self) -> bool {
+        (!needs.fiat || self.fiat) && (!needs.crypto || self.crypto)
+    }
+
     pub(crate) fn include(&mut self, currency: crate::Currency) {
         if currency.is_crypto() {
             self.crypto = true;
@@ -88,6 +98,23 @@ impl RefreshPolicy {
         self.next_check(needs, rates_age, since_failure) == Some(Duration::ZERO)
     }
 
+    /// A missing family is a failed attempt, not a refresh. The snapshot age
+    /// also preserves the retry delay when a partial file is loaded on restart.
+    #[must_use]
+    pub fn next_check_for_snapshot(
+        &self,
+        needs: RateNeeds,
+        snapshot: RateNeeds,
+        age: Option<Duration>,
+        since_failure: Option<Duration>,
+    ) -> Option<Duration> {
+        if snapshot.covers(needs) {
+            self.next_check(needs, age, since_failure)
+        } else {
+            self.next_check(needs, None, since_failure.into_iter().chain(age).min())
+        }
+    }
+
     /// Time until a refresh becomes due, or None when these needs never require one.
     #[must_use]
     pub fn next_check(
@@ -139,6 +166,17 @@ mod tests {
             policy.next_check(FIAT, Some(45 * MIN), None),
             Some(15 * MIN)
         );
+    }
+
+    #[test]
+    fn partial_snapshot_retries_only_for_missing_rates() {
+        let policy = RefreshPolicy::default();
+        let delay =
+            |needs, age, failure| policy.next_check_for_snapshot(needs, FIAT, Some(age), failure);
+        assert_eq!(delay(FIAT, MIN, None), Some(59 * MIN));
+        assert_eq!(delay(CRYPTO, MIN / 2, None), Some(MIN / 2));
+        assert_eq!(delay(RateNeeds::ALL, MIN, None), Some(Duration::ZERO));
+        assert_eq!(delay(CRYPTO, 2 * MIN, Some(MIN / 2)), Some(MIN / 2));
     }
 
     #[test]

@@ -92,7 +92,7 @@ fn eval_expr(expr: &Expr, ctx: &EvalContext) -> Value {
             .or_else(|| math_constant(name))
             // An uppercase ISO code that is not a variable or constant: `500 THB`
             // parses as 500 × THB, and THB stands for one unit of the currency.
-            .or_else(|| Currency::from_iso_code(name).map(|c| Value::currency(Decimal::ONE, c)))
+            .or_else(|| Currency::iso_identifier(name).map(|c| Value::currency(Decimal::ONE, c)))
             .unwrap_or_else(|| Value::Error(EvalError::UnknownVariable(name.clone()))),
 
         Expr::BinaryOp { op, left, right } => {

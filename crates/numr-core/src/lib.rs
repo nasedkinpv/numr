@@ -156,7 +156,7 @@ impl References {
                 match ctx.get_variable(name) {
                     Some(Value::Currency { currency, .. }) => self.rates.include(*currency),
                     None => {
-                        if let Some(currency) = Currency::from_iso_code(name) {
+                        if let Some(currency) = Currency::iso_identifier(name) {
                             self.rates.include(currency);
                         }
                     }
@@ -579,6 +579,11 @@ impl Engine {
         self.context.try_set_exchange_rate(from, to, rate)
     }
 
+    /// Rate families supplied by the last accepted response or cache file.
+    pub fn rate_snapshot(&self) -> RateNeeds {
+        self.context.rate_cache.snapshot
+    }
+
     /// Apply raw rates from API response (delegates to rate cache)
     pub fn apply_raw_rates(
         &mut self,
@@ -631,6 +636,8 @@ mod tests {
         }
         for input in [
             "1 CUP in L",
+            "CUP",
+            "1 * CUP",
             "1 L in CUP",
             "# 5 USD\n2 + 2 // BTC",
             "5 km in miles",
@@ -640,6 +647,8 @@ mod tests {
             assert_eq!(engine.rate_needs(), RateNeeds::NONE, "{input}");
         }
         assert_eq!(engine.line_rate_needs("2 MAD"), RateNeeds::NONE);
+        assert!(matches!(engine.eval_preview("CUP"), Value::Error(_)));
+        assert!(matches!(engine.eval_preview("1 * CUP"), Value::Error(_)));
         assert_eq!(engine.line_rate_needs("100 THB in MAD"), fiat);
         let _ = engine.eval_preview("1 btc in usd");
         assert_eq!(engine.rate_needs(), RateNeeds::NONE);

@@ -38,13 +38,17 @@ impl RateRefresher {
         }
     }
 
-    fn ensure_fresh(&mut self, engine: &mut Engine, needs: RateNeeds) -> bool {
-        let due = self.policy.is_due(
+    fn due(&self, engine: &Engine, needs: RateNeeds) -> bool {
+        self.policy.next_check_for_snapshot(
             needs,
+            engine.rate_snapshot(),
             self.updated_at.map(|at| at.elapsed()),
             self.last_failure.map(|at| at.elapsed()),
-        );
-        if !due {
+        ) == Some(Duration::ZERO)
+    }
+
+    fn ensure_fresh(&mut self, engine: &mut Engine, needs: RateNeeds) -> bool {
+        if !self.due(engine, needs) {
             return false;
         }
         if self.runtime.is_none() {
@@ -64,6 +68,7 @@ impl RateRefresher {
             Ok(result) => match engine.apply_raw_rates(&result.rates) {
                 Ok(_) => {
                     self.updated_at = Some(Instant::now());
+                    self.last_failure = None;
                     if let Err(error) = engine.save_rates_to_cache(&result.rates) {
                         eprintln!("Warning: failed to persist the exchange-rate cache: {error}");
                     }
@@ -191,7 +196,10 @@ fn eval_and_print(
     quiet: bool,
     options: DisplayOptions,
 ) {
-    rates.ensure_fresh(engine, engine.line_rate_needs(input));
+    // Avoid parsing twice while all rates are fresh or retries are paused.
+    if rates.due(engine, RateNeeds::ALL) {
+        rates.ensure_fresh(engine, engine.line_rate_needs(input));
+    }
     let result = engine.eval(input);
     print_evaluated(input, &result, quiet, options);
 }

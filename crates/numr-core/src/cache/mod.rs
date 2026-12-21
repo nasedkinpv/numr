@@ -48,6 +48,7 @@ fn registry_codes() -> impl Iterator<Item = &'static str> {
 #[derive(Clone)]
 pub struct RateCache {
     pub(crate) rates: HashMap<(Currency, Currency), Decimal>,
+    pub(crate) snapshot: crate::RateNeeds,
 }
 
 impl RateCache {
@@ -55,6 +56,7 @@ impl RateCache {
     pub fn new() -> Self {
         Self {
             rates: HashMap::new(),
+            snapshot: crate::RateNeeds::NONE,
         }
     }
 
@@ -253,6 +255,8 @@ impl RateCache {
         raw_rates: &HashMap<String, Decimal>,
     ) -> Result<usize, RateError> {
         let mut staged = self.clone();
+        // Defaults and retained rates from earlier responses are not fresh.
+        staged.snapshot = crate::RateNeeds::NONE;
         let mut applied = 0usize;
         for (code, rate) in raw_rates {
             if let Some(currency) = Currency::from_code(code) {
@@ -264,6 +268,7 @@ impl RateCache {
                     staged.try_set_rate(Currency::USD, currency, *rate)
                 };
                 result.map_err(|error| RateError::InvalidRates(format!("{code}: {error}")))?;
+                staged.snapshot.include(currency);
                 applied += 1;
             }
         }
@@ -272,7 +277,7 @@ impl RateCache {
                 "no supported currency rates were provided".to_string(),
             ));
         }
-        self.rates = staged.rates;
+        *self = staged;
         Ok(applied)
     }
 
@@ -430,7 +435,14 @@ mod tests {
         };
 
         write(registry_codes().map(str::to_string).collect());
-        let age = RateCache::new().load_from_path_with_age(&path).unwrap();
+        let mut cache = RateCache::new();
+        cache.load_defaults();
+        cache
+            .apply_raw_rates(&HashMap::from([("BTC".to_string(), Decimal::ONE)]))
+            .unwrap();
+        assert!(cache.snapshot.crypto);
+        let age = cache.load_from_path_with_age(&path).unwrap();
+        assert!(cache.snapshot.fiat && !cache.snapshot.crypto);
         assert!(matches!(age, Some(30..=31)));
 
         for missing in ["TON", "THB"] {
