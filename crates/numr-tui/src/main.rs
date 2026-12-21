@@ -222,7 +222,8 @@ fn run_app(
             needs_redraw = false;
         }
 
-        let poll_timeout = app.next_wakeup().unwrap_or(Duration::from_secs(60 * 60));
+        let wakeup = app.next_wakeup();
+        let poll_timeout = wakeup.unwrap_or(Duration::from_secs(60 * 60));
         if event::poll(poll_timeout)? {
             needs_redraw = true;
             match event::read()? {
@@ -265,7 +266,8 @@ fn run_app(
                 },
                 _ => {}
             }
-        } else if app.has_active_animation() {
+        } else if wakeup.is_some() {
+            // Scheduled frames also update the rate age while the editor is idle.
             needs_redraw = true;
         }
     }

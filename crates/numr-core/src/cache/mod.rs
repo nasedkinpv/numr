@@ -36,7 +36,12 @@ struct CachedRates {
     rates: HashMap<String, Decimal>,
     /// Currency codes the registry knew when the rates were fetched
     #[serde(default)]
-    codes: Vec<String>,
+    codes: std::collections::BTreeSet<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn registry_codes() -> impl Iterator<Item = &'static str> {
+    Currency::all().map(|currency| currency.code())
 }
 
 /// Cache for exchange rates
@@ -175,7 +180,7 @@ impl RateCache {
             return Ok(None); // Expired
         }
 
-        let complete = Currency::all_codes().all(|code| cached.codes.iter().any(|c| c == code));
+        let complete = registry_codes().all(|code| cached.codes.contains(code));
         if !complete {
             return Ok(None); // Written before a currency was added
         }
@@ -220,7 +225,7 @@ impl RateCache {
         let cached = CachedRates {
             timestamp: now,
             rates: supported_rates,
-            codes: Currency::all_codes().map(str::to_string).collect(),
+            codes: registry_codes().map(str::to_string).collect(),
         };
 
         let content = serde_json::to_string_pretty(&cached).map_err(RateError::Serialize)?;
@@ -397,7 +402,7 @@ mod tests {
             let content = serde_json::to_string(&CachedRates {
                 timestamp,
                 rates: rates.clone(),
-                codes: Currency::all_codes().map(str::to_string).collect(),
+                codes: registry_codes().map(str::to_string).collect(),
             })
             .unwrap();
             fs::write(&path, content).unwrap();
@@ -414,7 +419,7 @@ mod tests {
             .unwrap()
             .as_secs();
         let rates = HashMap::from([("EUR".to_string(), Decimal::ONE)]);
-        let write = |codes: Vec<String>| {
+        let write = |codes| {
             let content = serde_json::to_string(&CachedRates {
                 timestamp: now - 30,
                 rates: rates.clone(),
@@ -424,20 +429,23 @@ mod tests {
             fs::write(&path, content).unwrap();
         };
 
-        write(Currency::all_codes().map(str::to_string).collect());
+        write(registry_codes().map(str::to_string).collect());
         let age = RateCache::new().load_from_path_with_age(&path).unwrap();
         assert!(matches!(age, Some(30..=31)));
 
-        write(
-            Currency::all_codes()
-                .filter(|code| *code != "TON")
-                .map(str::to_string)
-                .collect(),
-        );
-        assert_eq!(
-            RateCache::new().load_from_path_with_age(&path).unwrap(),
-            None
-        );
+        for missing in ["TON", "THB"] {
+            write(
+                registry_codes()
+                    .filter(|code| *code != missing)
+                    .map(str::to_string)
+                    .collect(),
+            );
+            assert_eq!(
+                RateCache::new().load_from_path_with_age(&path).unwrap(),
+                None,
+                "missing {missing}"
+            );
+        }
 
         // Caches written before codes were recorded are refreshed once.
         fs::write(

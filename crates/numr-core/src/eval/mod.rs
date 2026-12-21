@@ -571,8 +571,7 @@ fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
         return eval_number_base_conversion(value, base);
     }
 
-    // Try as currency first
-    if let Some(target_currency) = Currency::parse(target) {
+    if let Some(target_currency) = Currency::conversion_target(target) {
         if let Value::Currency { amount, currency } = value {
             return convert_currency(amount, currency, target_currency, ctx);
         }
@@ -605,13 +604,6 @@ fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
             }
             _ => {}
         }
-    }
-
-    // ISO codes come after units, so a code that is also a unit keeps its unit meaning.
-    if let (Some(target_currency), Value::Currency { amount, currency }) =
-        (Currency::from_iso_code(target), &value)
-    {
-        return convert_currency(*amount, *currency, target_currency, ctx);
     }
 
     Value::Error(EvalError::UnknownTarget(target.to_string()))

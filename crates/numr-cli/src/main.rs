@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser};
-use numr_core::refresh::RefreshPolicy;
+use numr_core::refresh::{RateNeeds, RefreshPolicy};
 use numr_core::{DisplayOptions, Engine, FetchConfig, Value};
 
 /// Fetches exchange rates lazily: only before evaluating text that names a currency,
@@ -38,14 +38,14 @@ impl RateRefresher {
         }
     }
 
-    fn ensure_fresh(&mut self, engine: &mut Engine, text: &str) {
+    fn ensure_fresh(&mut self, engine: &mut Engine, needs: RateNeeds) -> bool {
         let due = self.policy.is_due(
-            numr_editor::rate_needs(text),
+            needs,
             self.updated_at.map(|at| at.elapsed()),
             self.last_failure.map(|at| at.elapsed()),
         );
         if !due {
-            return;
+            return false;
         }
         if self.runtime.is_none() {
             match tokio::runtime::Runtime::new() {
@@ -53,12 +53,12 @@ impl RateRefresher {
                 Err(error) => {
                     eprintln!("Warning: failed to start the rate fetcher: {error}");
                     self.last_failure = Some(Instant::now());
-                    return;
+                    return false;
                 }
             }
         }
         let Some(runtime) = &self.runtime else {
-            return;
+            return false;
         };
         match runtime.block_on(numr_core::fetch_rates_with_config(&self.fetch)) {
             Ok(result) => match engine.apply_raw_rates(&result.rates) {
@@ -70,6 +70,7 @@ impl RateRefresher {
                     if let Some(warning) = result.warning {
                         eprintln!("Warning: {warning}");
                     }
+                    return true;
                 }
                 Err(error) => {
                     self.last_failure = Some(Instant::now());
@@ -81,6 +82,7 @@ impl RateRefresher {
                 eprintln!("Warning: {error}");
             }
         }
+        false
     }
 }
 
@@ -137,19 +139,22 @@ fn main() -> io::Result<()> {
     }
 
     // Rates are fetched lazily, right before the first input that names a currency.
-    let mut rates = RateRefresher::new(settings.fetch.clone(), cache_age);
+    let mut rates = RateRefresher::new(settings.fetch, cache_age);
 
     // Determine input source
     // File mode defaults to verbose (aligned output), everything else to quiet
     if let Some(expr) = &args.expression {
         // Single expression mode
-        rates.ensure_fresh(&mut engine, expr);
-        eval_and_print(&mut engine, expr, !args.verbose, options);
+        eval_and_print(&mut engine, &mut rates, expr, !args.verbose, options);
     } else if let Some(path) = &args.file {
         // File mode — verbose by default
         let content = std::fs::read_to_string(path)?;
-        rates.ensure_fresh(&mut engine, &content);
-        let document = engine.evaluate_document(&content);
+        // Keep one rate snapshot across the file. Replay only after a successful refresh.
+        let mut document = engine.evaluate_document(&content);
+        let needs = engine.rate_needs();
+        if rates.ensure_fresh(&mut engine, needs) {
+            document = engine.evaluate_document(&content);
+        }
         for line in document.lines {
             print_evaluated(&line.input, &line.value, false, options);
         }
@@ -161,8 +166,7 @@ fn main() -> io::Result<()> {
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             let line = line?;
-            rates.ensure_fresh(&mut engine, &line);
-            eval_and_print(&mut engine, &line, !args.verbose, options);
+            eval_and_print(&mut engine, &mut rates, &line, !args.verbose, options);
         }
     } else {
         Args::command().print_help()?;
@@ -180,7 +184,14 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn eval_and_print(engine: &mut Engine, input: &str, quiet: bool, options: DisplayOptions) {
+fn eval_and_print(
+    engine: &mut Engine,
+    rates: &mut RateRefresher,
+    input: &str,
+    quiet: bool,
+    options: DisplayOptions,
+) {
+    rates.ensure_fresh(engine, engine.line_rate_needs(input));
     let result = engine.eval(input);
     print_evaluated(input, &result, quiet, options);
 }
@@ -248,8 +259,7 @@ fn run_repl(
             _ => {}
         }
 
-        rates.ensure_fresh(engine, line);
-        eval_and_print(engine, line, true, options);
+        eval_and_print(engine, rates, line, true, options);
     }
 
     Ok(())

@@ -48,6 +48,7 @@ pub use cache::RateCache;
 pub use error::{EvalError, ParseError, RateError};
 pub use eval::EvalContext;
 pub use parser::{parse_line, try_parse_exact, Ast, BinaryOp, Expr};
+use refresh::RateNeeds;
 pub use types::{
     format_currency_value, format_number, CompoundUnit, Currency, CurrencyDef, DecimalPlaces,
     Dimensions, DisplayOptions, InvalidDecimalPlaces, IsoFiat, NumberBase, RuntimeUnitDef, Value,
@@ -82,6 +83,7 @@ pub use fetch::{
 pub struct Engine {
     context: EvalContext,
     lines: Vec<LineResult>,
+    rate_needs: RateNeeds,
 }
 
 /// Result of evaluating a single line
@@ -106,6 +108,7 @@ pub struct DocumentResult {
 /// The selected syntax and its implicit inputs are shared by evaluation and preview.
 struct PreparedLine {
     ast: Result<Ast, ParseError>,
+    rates: RateNeeds,
     previous: Option<Value>,
     total: Option<Value>,
     continuation_source: Option<usize>,
@@ -135,31 +138,49 @@ impl PreparedLine {
 struct References {
     previous: bool,
     total: bool,
+    rates: RateNeeds,
 }
 
 impl References {
-    fn visit(&mut self, expr: &Expr) {
+    fn visit(&mut self, expr: &Expr, ctx: &EvalContext) {
         match expr {
             Expr::Variable(name) => {
-                self.previous |= catalog::ANSWER_ALIASES.contains(&name.as_str());
-                self.total |= name == "total";
+                if catalog::ANSWER_ALIASES.contains(&name.as_str()) {
+                    self.previous = true;
+                    return;
+                }
+                if name == "total" {
+                    self.total = true;
+                    return;
+                }
+                match ctx.get_variable(name) {
+                    Some(Value::Currency { currency, .. }) => self.rates.include(*currency),
+                    None => {
+                        if let Some(currency) = Currency::from_iso_code(name) {
+                            self.rates.include(currency);
+                        }
+                    }
+                    _ => {}
+                }
             }
             Expr::BinaryOp { left, right, .. } => {
-                self.visit(left);
-                self.visit(right);
+                self.visit(left, ctx);
+                self.visit(right, ctx);
             }
-            Expr::PercentageOf { value, .. } | Expr::Conversion { value, .. } => {
-                self.visit(value);
+            Expr::Currency { currency, .. } => self.rates.include(*currency),
+            Expr::PercentageOf { value, .. } => self.visit(value, ctx),
+            Expr::Conversion { value, target_unit } => {
+                self.visit(value, ctx);
+                if let Some(currency) = Currency::conversion_target(target_unit) {
+                    self.rates.include(currency);
+                }
             }
             Expr::FunctionCall { args, .. } => {
                 for arg in args {
-                    self.visit(arg);
+                    self.visit(arg, ctx);
                 }
             }
-            Expr::Number(_)
-            | Expr::Percentage(_)
-            | Expr::Currency { .. }
-            | Expr::WithCompoundUnit { .. } => {}
+            Expr::Number(_) | Expr::Percentage(_) | Expr::WithCompoundUnit { .. } => {}
         }
     }
 }
@@ -171,12 +192,26 @@ impl Engine {
         Self {
             context: EvalContext::new(),
             lines: Vec::new(),
+            rate_needs: RateNeeds::NONE,
         }
+    }
+
+    /// Currencies referenced by the current document, even if a rate is missing.
+    #[must_use]
+    pub fn rate_needs(&self) -> RateNeeds {
+        self.rate_needs
+    }
+
+    /// Inspect the next line in the current variable and continuation scope without committing it.
+    #[must_use]
+    pub fn line_rate_needs(&self, input: &str) -> RateNeeds {
+        self.prepare_line(input).rates
     }
 
     /// Evaluate a single line and store the result
     pub fn eval(&mut self, input: &str) -> Value {
         let prepared = self.prepare_line(input);
+        self.rate_needs = self.rate_needs.union(prepared.rates);
         let result = prepared.evaluate(&mut self.context);
 
         if !result.is_error() {
@@ -219,18 +254,29 @@ impl Engine {
         let mut is_aggregate = false;
         match &ast {
             Ok(Ast::Expression(expr)) => {
-                references.visit(expr);
+                references.visit(expr, &self.context);
                 is_aggregate = matches!(expr, Expr::Variable(name) if name == "total");
             }
-            Ok(Ast::Assignment { expr, .. }) => references.visit(expr),
+            Ok(Ast::Assignment { expr, .. }) => references.visit(expr, &self.context),
             Ok(Ast::Empty) | Err(_) => {}
         }
 
+        // Implicit inputs are installed only during evaluation, so the context
+        // may still contain aliases from the previous expression.
+        let total = references.total.then(|| self.sum());
+        if references.previous {
+            if let Some(Value::Currency { currency, .. }) = &previous {
+                references.rates.include(*currency);
+            }
+        }
+        if let Some(Value::Currency { currency, .. }) = &total {
+            references.rates.include(*currency);
+        }
         PreparedLine {
             ast,
+            rates: references.rates,
             previous,
-            // Summing is linear in history. Only materialize it for actual reads.
-            total: references.total.then(|| self.sum()),
+            total,
             // Keep the selected source so committing a successful evaluation does
             // not search history again. Preview never commits this index.
             continuation_source: previous_index.filter(|_| references.previous),
@@ -499,6 +545,7 @@ impl Engine {
     /// Clear all lines and variables
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.rate_needs = RateNeeds::NONE;
         self.context.clear_variables();
     }
 
@@ -570,6 +617,53 @@ impl Default for Engine {
 mod tests {
     use super::*;
     use std::str::FromStr;
+
+    #[test]
+    fn rate_needs_follow_evaluation_not_spelling() {
+        let mut engine = Engine::new();
+        let fiat = RateNeeds {
+            fiat: true,
+            crypto: false,
+        };
+        for input in ["100 THB in MAD", "€50", "100 usd in eur", "2 + 2\n500 THB"] {
+            engine.evaluate_document(input);
+            assert_eq!(engine.rate_needs(), fiat, "{input}");
+        }
+        for input in [
+            "1 CUP in L",
+            "1 L in CUP",
+            "# 5 USD\n2 + 2 // BTC",
+            "5 km in miles",
+            "MAD = 7\n2 MAD",
+        ] {
+            engine.evaluate_document(input);
+            assert_eq!(engine.rate_needs(), RateNeeds::NONE, "{input}");
+        }
+        assert_eq!(engine.line_rate_needs("2 MAD"), RateNeeds::NONE);
+        assert_eq!(engine.line_rate_needs("100 THB in MAD"), fiat);
+        let _ = engine.eval_preview("1 btc in usd");
+        assert_eq!(engine.rate_needs(), RateNeeds::NONE);
+        engine.clear();
+        assert_eq!(engine.line_rate_needs("2 MAD"), fiat);
+        engine.eval("1 BTC");
+        assert_eq!(
+            engine.line_rate_needs("in USD"),
+            RateNeeds {
+                fiat: true,
+                crypto: true
+            }
+        );
+        assert!(engine.line_rate_needs("ANS").crypto);
+        engine.eval("in USD");
+        assert_eq!(engine.line_rate_needs("_"), fiat);
+        assert_eq!(
+            engine.rate_needs(),
+            RateNeeds {
+                fiat: true,
+                crypto: true
+            }
+        );
+    }
 
     #[test]
     fn preparation_only_materializes_actual_variable_reads() {

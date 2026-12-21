@@ -15,6 +15,14 @@ pub struct RateNeeds {
 }
 
 impl RateNeeds {
+    pub(crate) fn include(&mut self, currency: crate::Currency) {
+        if currency.is_crypto() {
+            self.crypto = true;
+        } else {
+            self.fiat = true;
+        }
+    }
+
     pub const NONE: Self = Self {
         fiat: false,
         crypto: false,

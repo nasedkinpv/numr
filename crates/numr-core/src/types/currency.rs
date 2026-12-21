@@ -454,6 +454,13 @@ impl Currency {
         Currency::parse(code).or_else(|| Currency::from_iso_code(code))
     }
 
+    /// Existing unit names such as CUP take precedence over new ISO codes.
+    pub(crate) fn conversion_target(target: &str) -> Option<Self> {
+        Self::parse(target).or_else(|| {
+            Self::from_iso_code(target).filter(|_| super::unit::parse_unit(target).is_none())
+        })
+    }
+
     /// Get the currency symbol
     pub fn symbol(&self) -> &'static str {
         self.def().symbol

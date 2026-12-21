@@ -4,8 +4,7 @@ use crate::config::Config;
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
 use numr_core::{
-    refresh::{RateNeeds, RefreshPolicy},
-    Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value,
+    refresh::RefreshPolicy, Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value,
 };
 use numr_editor::char_to_byte_idx;
 use std::collections::{HashMap, HashSet};
@@ -81,8 +80,6 @@ struct DocumentRenderState {
     error_texts: Vec<Option<String>>,
     max_result_width: usize,
     totals_text: String,
-    /// Kinds of exchange rates the document names
-    rate_needs: RateNeeds,
 }
 
 impl Document {
@@ -211,13 +208,8 @@ impl Document {
 
     pub fn update_rates(&mut self, raw_rates: &HashMap<String, Decimal>) -> Result<(), RateError> {
         self.engine.apply_raw_rates(raw_rates)?;
-        let cache_result = if self.persist_rates {
-            self.engine.save_rates_to_cache(raw_rates)
-        } else {
-            Ok(())
-        };
         self.refresh_results();
-        cache_result
+        Ok(())
     }
 
     /// Re-evaluate all lines after a user edit. Marks document as dirty.
@@ -387,7 +379,6 @@ impl Document {
             error_texts,
             max_result_width,
             totals_text,
-            rate_needs: numr_editor::rate_needs(&self.lines.join("\n")),
         };
     }
 }
@@ -909,7 +900,7 @@ impl App {
     /// Time until the shared refresh policy wants new rates for this document.
     fn rates_next_check(&self) -> Option<Duration> {
         RefreshPolicy::default().next_check(
-            self.document.render_state.rate_needs,
+            self.document.engine.rate_needs(),
             self.rates_updated_at.map(|at| at.elapsed()),
             self.last_rate_failure.map(|at| at.elapsed()),
         )
@@ -1238,9 +1229,22 @@ impl App {
 
     /// Update exchange rates and save to cache
     pub fn update_rates(&mut self, result: Result<numr_core::FetchResult, String>) {
-        match result {
+        let applied = result.and_then(|fetch| {
+            self.document
+                .update_rates(&fetch.rates)
+                .map_err(|error| error.to_string())?;
+            Ok(fetch)
+        });
+        match applied {
             Ok(fetch_result) => {
-                let cache_error = self.document.update_rates(&fetch_result.rates).err();
+                let cache_error = if self.document.persist_rates {
+                    self.document
+                        .engine
+                        .save_rates_to_cache(&fetch_result.rates)
+                        .err()
+                } else {
+                    None
+                };
                 self.fetch_status = FetchStatus::Success;
                 self.rates_updated_at = Some(Instant::now());
                 self.last_rate_failure = None;
@@ -1670,7 +1674,7 @@ mod tests {
     fn test_update_rates_with_crypto_warning_shows_status() {
         let mut app = App::default();
 
-        let rates = std::collections::HashMap::new();
+        let rates = HashMap::from([("EUR".to_string(), Decimal::ONE)]);
         let result = Ok(numr_core::FetchResult {
             rates,
             warning: Some("crypto rates unavailable: 403 Forbidden".to_string()),
@@ -1680,11 +1684,26 @@ mod tests {
         assert!(matches!(app.fetch_status, FetchStatus::Success));
         assert_eq!(
             app.status_message.as_deref(),
-            Some(
-                "Rates partial: crypto rates unavailable: 403 Forbidden; cache: invalid exchange rates: no supported currency rates were provided"
-            ),
-            "provider and validation failures should both be surfaced"
+            Some("Rates partial: crypto rates unavailable: 403 Forbidden")
         );
+    }
+
+    #[test]
+    fn rejected_rates_do_not_reset_age_or_skip_retry_backoff() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1 EUR in USD".to_string()]);
+        let previous = Instant::now().checked_sub(Duration::from_secs(3700));
+        app.rates_updated_at = previous;
+        assert!(app.rates_refresh_due());
+        app.update_rates(Ok(numr_core::FetchResult {
+            rates: HashMap::from([("EUR".to_string(), Decimal::ZERO)]),
+            warning: None,
+        }));
+        assert!(matches!(app.fetch_status, FetchStatus::Error(_)));
+        assert_eq!(app.rates_updated_at, previous);
+        assert!(!app.rates_refresh_due());
+        app.last_rate_failure = Instant::now().checked_sub(Duration::from_secs(61));
+        assert!(app.rates_refresh_due());
     }
 
     #[test]
@@ -1693,6 +1712,10 @@ mod tests {
         let mut app = App::default();
         app.set_lines_for_test(vec!["2 + 2".to_string(), "# 5 usd".to_string()]);
         assert!(!app.rates_refresh_due(), "no currency, no fetch");
+        app.set_lines_for_test(vec!["100 THB in MAD".to_string()]);
+        assert!(app.rates_refresh_due(), "ISO pair with no built-in rate");
+        app.set_lines_for_test(vec!["MAD = 7".to_string(), "2 MAD".to_string()]);
+        assert!(!app.rates_refresh_due(), "a variable shadows the ISO code");
 
         app.set_lines_for_test(vec!["100 usd in eur".to_string()]);
         assert!(app.rates_refresh_due(), "currency without live rates");
