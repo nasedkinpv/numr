@@ -67,11 +67,14 @@ impl DisplayOptions {
     }
 
     fn currency(self, n: Decimal, currency: Currency) -> String {
-        format_currency_with_precision(
-            n,
-            self.decimals
-                .map_or(currency.display_precision(), DecimalPlaces::get),
-        )
+        match self.decimals {
+            Some(places) => format_currency_with_precision(n, places.get()),
+            // Presentation only: small amounts keep their significant digits.
+            None => format_currency_with_precision(
+                n,
+                adaptive_currency_precision(n, currency.display_precision()),
+            ),
+        }
     }
 }
 
@@ -262,8 +265,31 @@ fn format_number_base(n: Decimal, base: NumberBase) -> String {
 }
 
 /// Format currency amount using display rules from the currency registry.
+/// This is the legacy wire format (JSON-RPC `value`); display strings use
+/// `DisplayOptions`, which also keeps the significant digits of small amounts.
 pub fn format_currency_value(n: Decimal, currency: Currency) -> String {
     format_currency_with_precision(n, currency.display_precision())
+}
+
+/// Display precision of a currency amount: amounts below 1 keep enough decimals
+/// to show their significant digits, so a fiat price such as 0.01697 does not
+/// collapse to 0.02.
+const SMALL_AMOUNT_SIGNIFICANT_DIGITS: u32 = 4;
+const SMALL_AMOUNT_MAX_PRECISION: u32 = 8;
+
+fn adaptive_currency_precision(n: Decimal, base: u32) -> u32 {
+    let abs = n.abs();
+    if abs.is_zero() || abs >= Decimal::ONE || base >= SMALL_AMOUNT_MAX_PRECISION {
+        return base;
+    }
+    // Count the zeros between the decimal point and the first significant digit.
+    let mut leading_zeros = 0;
+    let mut scaled = abs * Decimal::TEN;
+    while scaled < Decimal::ONE && leading_zeros < SMALL_AMOUNT_MAX_PRECISION {
+        leading_zeros += 1;
+        scaled *= Decimal::TEN;
+    }
+    (leading_zeros + SMALL_AMOUNT_SIGNIFICANT_DIGITS).clamp(base, SMALL_AMOUNT_MAX_PRECISION)
 }
 
 /// Format currency amount using the requested precision.
@@ -317,6 +343,33 @@ mod tests {
         assert_eq!(
             Value::with_base(Decimal::from(-10), NumberBase::Hexadecimal).to_string(),
             "-0xa"
+        );
+    }
+
+    #[test]
+    fn test_small_fiat_amounts_keep_significant_digits() {
+        let d = |s: &str| Decimal::from_str(s).unwrap();
+        let shown = |amount: &str, currency| {
+            Value::currency(d(amount), currency).format_with_options(DisplayOptions::default())
+        };
+        assert_eq!(shown("0.01697187", Currency::USD), "$0.01697");
+        assert_eq!(shown("0.5", Currency::USD), "$0.50");
+        assert_eq!(shown("0.123456", Currency::EUR), "€0.1235");
+        assert_eq!(shown("0.000001234", Currency::USD), "$0.00000123");
+        assert_eq!(shown("-0.0042", Currency::USD), "$-0.0042");
+        assert_eq!(shown("17.0001", Currency::USD), "$17.00");
+        assert_eq!(shown("0", Currency::USD), "$0.00");
+        // Explicit decimals and the legacy formatter are unchanged.
+        let four = DisplayOptions {
+            decimals: Some(DecimalPlaces::new(4).unwrap()),
+        };
+        assert_eq!(
+            Value::currency(d("0.01697187"), Currency::USD).format_with_options(four),
+            "$0.017"
+        );
+        assert_eq!(
+            format_currency_value(d("0.01697187"), Currency::USD),
+            "0.02"
         );
     }
 

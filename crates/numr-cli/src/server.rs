@@ -606,6 +606,19 @@ mod tests {
     }
 
     #[test]
+    fn small_currency_amounts_change_display_but_not_the_wire_value() {
+        let value = NumrValue::Currency {
+            amount: Decimal::from_str_exact("0.01697187").unwrap(),
+            currency: numr_core::Currency::USD,
+        };
+        let result = serde_json::to_value(value_to_result(&value)).unwrap();
+        assert_eq!(
+            result,
+            json!({"type":"currency","value":"0.02","unit":"USD","display":"$0.01697"})
+        );
+    }
+
+    #[test]
     fn rpc_numeric_variants_keep_literal_wire_amounts_and_optional_fields() {
         let options = DisplayOptions {
             decimals: Some(numr_core::DecimalPlaces::new(4).unwrap()),
