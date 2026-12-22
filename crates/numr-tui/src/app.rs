@@ -1738,8 +1738,9 @@ mod tests {
         app.fetch_status = FetchStatus::Idle;
         app.update_rates(Err("offline".to_string()));
         assert!(!app.rates_refresh_due(), "recent failure pauses retries");
-        let retry = numr_core::refresh::RefreshPolicy::default().retry_after_failure;
-        assert!(app.next_wakeup().is_some_and(|d| d <= retry));
+        assert!(app
+            .next_wakeup()
+            .is_some_and(|d| d <= Duration::from_secs(60)));
     }
 
     #[test]

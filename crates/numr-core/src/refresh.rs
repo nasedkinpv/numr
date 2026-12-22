@@ -1,7 +1,7 @@
 //! Provider-independent exchange-rate refresh rules for native adapters.
 //!
-//! [`RefreshPolicy`] is pure: it never reads the clock, performs I/O or touches an
-//! [`Engine`]. [`RefreshState`] remembers when rates arrived or failed to and applies
+//! The internal `RefreshPolicy` is pure: it never reads the clock, performs I/O or
+//! touches an [`Engine`]. [`RefreshState`] remembers when rates arrived or failed to and applies
 //! the policy to an engine. Adapters only schedule and perform the fetches.
 
 use crate::Engine;
@@ -58,11 +58,11 @@ impl RateNeeds {
 /// so each kind has its own maximum age. Both kinds are fetched together, so a
 /// document that needs crypto refreshes at the crypto age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RefreshPolicy {
-    pub fiat_max_age: Duration,
-    pub crypto_max_age: Duration,
+struct RefreshPolicy {
+    fiat_max_age: Duration,
+    crypto_max_age: Duration,
     /// Pause after a failed fetch, so an offline session does not retry on every input
-    pub retry_after_failure: Duration,
+    retry_after_failure: Duration,
 }
 
 impl Default for RefreshPolicy {
