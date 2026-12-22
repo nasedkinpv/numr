@@ -7,9 +7,9 @@ use std::str::FromStr;
 
 use super::Rule;
 
-/// Parse a number string, stripping comma/space separators (e.g., "1,234" or "75 000" -> 75000)
+/// Strip separators only after the grammar has validated their positions.
 fn parse_number_str(s: &str) -> Result<Decimal, String> {
-    let cleaned = s.replace([',', ' '], "");
+    let cleaned = s.replace([',', ' ', '_'], "");
     Decimal::from_str(&cleaned).map_err(|e| format!("{e}"))
 }
 

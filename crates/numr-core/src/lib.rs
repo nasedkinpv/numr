@@ -237,15 +237,17 @@ impl Engine {
             .rposition(|line| !line.value.is_empty() && !line.value.is_error());
         let previous = previous_index.map(|index| self.lines[index].value.clone());
         let trimmed = input.trim();
-        // Select the continuation AST first, preserving normal fuzzy fallback.
-        // Once selected, even an evaluation error belongs to this AST; do not
-        // reinterpret a failed continuation as an independent expression.
+        // A possible continuation may be a standalone statement (e.g. x = 3).
+        // Never strip the operator as prose or retry an invalid conversion.
         let ast = if previous.is_some()
             && !trimmed.starts_with('#')
             && !trimmed.starts_with("//")
             && Self::looks_like_continuation_static(trimmed)
         {
-            try_parse_exact(&format!("_ {input}")).or_else(|_| parse_line(input))
+            match try_parse_exact(&format!("_ {input}")) {
+                Err(ParseError::InvalidSyntax) => try_parse_exact(input),
+                result => result,
+            }
         } else {
             parse_line(input)
         };

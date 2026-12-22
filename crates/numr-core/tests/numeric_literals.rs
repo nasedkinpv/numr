@@ -12,6 +12,8 @@ fn leading_dot_is_part_of_the_number() {
         ("coffee: .5 * 4", "2"),
         ("coffee: 20 + 3", "23"),
         ("string here before 1 + 2", "3"),
+        ("(2 + 3) hello!", "5"),
+        ("кофе: .5 * 4", "2"),
         ("1,000 + 2,000", "3000"),
         ("1 000.5", "1000.5"),
         ("$.5", "0.5"),
@@ -22,6 +24,45 @@ fn leading_dot_is_part_of_the_number() {
         assert_eq!(
             Engine::new().eval(input).as_decimal(),
             Some(d(expected)),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn separators_only_join_digits_and_leave_answer_references_alone() {
+    for (input, expected) in [
+        ("1_000", "1000"),
+        ("1_000.2_5", "1000.25"),
+        (".0_5", "0.05"),
+        ("1_0e0_2", "1000"),
+        ("1_000 kg in g", "1000000"),
+        ("sum(1_000, 2_000)", "3000"),
+        ("$1_000.50", "1000.50"),
+    ] {
+        assert_eq!(
+            Engine::new().eval(input).as_decimal(),
+            Some(d(expected)),
+            "{input}"
+        );
+    }
+    let mut engine = Engine::new();
+    engine.eval("unit_price = 7");
+    assert_eq!(engine.eval("2 _").as_decimal(), Some(d("14")));
+    assert_eq!(engine.eval("2 unit_price").as_decimal(), Some(d("14")));
+    for input in [
+        "1_",
+        "_1",
+        "1__000",
+        "1_.5",
+        "1._5",
+        "1.2_",
+        "1e2_",
+        "1_000.5.2",
+        "price: 1__0 + 5",
+    ] {
+        assert!(
+            matches!(engine.eval(input), Value::Error(EvalError::Parse(_))),
             "{input}"
         );
     }
@@ -39,6 +80,7 @@ fn malformed_math_cannot_be_skipped_as_a_label() {
         "5.",
         "5. # note",
         "1 + 2..3",
+        "(1 + 2) notes 1.5.2",
         "coffee: 1.5.2",
         "abc 1..2 + 4",
         "sum(1..2, 3)",
@@ -53,6 +95,33 @@ fn malformed_math_cannot_be_skipped_as_a_label() {
             "{input}"
         );
     }
+}
+
+#[test]
+fn incomplete_operators_cannot_be_read_as_prose() {
+    let mut engine = Engine::new();
+    engine.eval("price = 7");
+    for input in [
+        "price = .5 kg to",
+        ".5 kg in",
+        ".5% of",
+        ".5% of # note",
+        "(2) x",
+    ] {
+        assert!(
+            matches!(engine.eval(input), Value::Error(EvalError::Parse(_))),
+            "{input}"
+        );
+    }
+    assert_eq!(engine.eval("price").as_decimal(), Some(d("7")));
+    assert_eq!(engine.eval("10 in").to_string(), "10 in");
+    engine.eval("2 kg");
+    assert!(matches!(
+        engine.eval("to 1_000"),
+        Value::Error(EvalError::Parse(_))
+    ));
+    assert_eq!(engine.eval("to g").as_decimal(), Some(d("2000")));
+    assert_eq!(engine.eval("x = .5").as_decimal(), Some(d("0.5")));
 }
 
 #[test]

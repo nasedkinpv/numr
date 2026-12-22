@@ -14,7 +14,10 @@ expression = { calculation }
 calculation = { term ~ (operation ~ term)* }
 
 // Only plain words may trail an expression. Use # or // for arbitrary notes.
-trailing_text = @{ ASCII_ALPHA ~ (ASCII_ALPHA | "_" | " " | "\t")* }
+trailing_text = @{
+    !(("in" | "to" | "of" | "x") ~ !(ASCII_ALPHANUMERIC | "_"))
+    ~ ASCII_ALPHA ~ (ASCII_ALPHA | "_" | " " | "\t" | "'" | ",")* ~ ("!" | "?" | ".")?
+}
 
 // -----------------------------------------------------------------------------
 // TERMS (atoms)
@@ -64,16 +67,17 @@ function_call = { identifier ~ "(" ~ (expression ~ ("," ~ expression)*)? ~ ")" }
 
 // Numbers: integers, decimals, scientific notation
 // Supports comma or space-separated thousands: 1,234 or 75 000 or 1,234,567.89
+digits = _{ ASCII_DIGIT+ ~ ("_" ~ ASCII_DIGIT+)* }
+integer = _{
+    ASCII_DIGIT{1,3} ~ ("," ~ ASCII_DIGIT{3})+
+    | ASCII_DIGIT{1,3} ~ (" " ~ ASCII_DIGIT{3})+
+    | digits
+}
 number = @{
-    "-"? ~ (
-        // Comma-separated: 1,234 or 12,345 or 1,234,567
-        ASCII_DIGIT{1,3} ~ ("," ~ ASCII_DIGIT{3})+ ~ ("." ~ ASCII_DIGIT+)?
-        // Space-separated: 75 000 or 1 234 567
-        | ASCII_DIGIT{1,3} ~ (" " ~ ASCII_DIGIT{3})+ ~ ("." ~ ASCII_DIGIT+)?
-        // Regular: 12345 or 12345.67
-        | ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)?
-        | "." ~ ASCII_DIGIT+
-    ) ~ (("e" | "E") ~ ("+" | "-")? ~ ASCII_DIGIT+)?
+    "-"? ~ (integer ~ ("." ~ digits)? | "." ~ digits)
+    ~ (("e" | "E") ~ ("+" | "-")? ~ digits)?
+    // A dangling separator is not implicit multiplication by the previous answer.
+    ~ !"_"
 }
 
 // Percentages: "20%"
