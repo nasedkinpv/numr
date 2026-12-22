@@ -81,6 +81,8 @@ The evaluator uses checked Decimal operations on user-controlled paths so invali
 
 The currency registry is immutable: the built-in `CURRENCIES` (parsed with their symbols and aliases) and the ISO 4217 codes in `ISO_FIAT_CODES` (`Currency::Iso`). ISO codes are not part of the grammar: `500 THB` parses as `500 × THB`, and evaluation resolves `THB` to one unit of the currency only when it is not a variable or constant, while the parser has already given units precedence. Conversion targets try built-in currencies, units, and then ISO codes. Rate tables and caches resolve codes with `Currency::from_code`.
 
+Cryptocurrencies from the `[crypto]` config are engine-scoped extensions, not registry entries: `Engine::register_crypto` adds a code and aliases to that engine only (`crypto` module), and the value is a `Currency::Configured(CryptoCode)` that carries its code inline, so nothing global is mutated or leaked and independent engines (for example in WASM) stay independent. They resolve after variables, constants, and ISO codes, and the engine's rate cache accepts rates under their codes. The engine knows nothing about providers: adapters map codes to CoinGecko ids in `FetchConfig::extra_coingecko_ids` (`crypto::apply_crypto_config` does both for a native config), and highlighting receives the spellings through `numr_editor::Names`.
+
 ### `numr-editor`
 
 `numr-editor` owns UI-agnostic semantic tokenization and small UTF-8 text primitives such as character-to-byte index conversion. It does not own an editable buffer or document state. Native and WASM frontends supply their known variable names to `tokenize_with_variables` when they need semantic variable highlighting.

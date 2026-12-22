@@ -424,17 +424,59 @@ pub enum Currency {
     TON,
     /// An ISO 4217 fiat currency without a built-in definition
     Iso(IsoFiat),
+    /// A cryptocurrency configured on one engine (`Engine::register_crypto`)
+    Configured(CryptoCode),
+}
+
+/// Code of a cryptocurrency configured on an engine, stored inline so that
+/// `Currency` stays `Copy` and needs no global registry: 2 to 12 uppercase
+/// ASCII letters or digits, starting with a letter.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CryptoCode {
+    len: u8,
+    bytes: [u8; CryptoCode::MAX_LEN],
+}
+
+impl CryptoCode {
+    pub const MAX_LEN: usize = 12;
+
+    /// Normalize `code` to uppercase; None if it is not a valid code.
+    #[must_use]
+    pub fn new(code: &str) -> Option<Self> {
+        let valid = (2..=Self::MAX_LEN).contains(&code.len())
+            && code.starts_with(|c: char| c.is_ascii_alphabetic())
+            && code.chars().all(|c| c.is_ascii_alphanumeric());
+        if !valid {
+            return None;
+        }
+        let mut bytes = [0; Self::MAX_LEN];
+        bytes[..code.len()].copy_from_slice(code.to_ascii_uppercase().as_bytes());
+        Some(Self {
+            len: code.len() as u8,
+            bytes,
+        })
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for CryptoCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
 }
 
 impl Currency {
-    /// Get the currency definition
-    pub fn def(&self) -> &'static CurrencyDef {
+    /// The static definition of a built-in or ISO currency; None for a
+    /// configured cryptocurrency, whose metadata is fixed (see the accessors).
+    pub fn def(&self) -> Option<&'static CurrencyDef> {
         match self {
-            Currency::Iso(IsoFiat(index)) => &ISO_FIAT_DEFS[usize::from(*index)],
-            _ => CURRENCIES
-                .iter()
-                .find(|d| d.currency == *self)
-                .expect("All currencies must have definitions"),
+            Currency::Iso(IsoFiat(index)) => ISO_FIAT_DEFS.get(usize::from(*index)),
+            Currency::Configured(_) => None,
+            _ => CURRENCIES.iter().find(|d| d.currency == *self),
         }
     }
 
@@ -464,33 +506,41 @@ impl Currency {
     }
 
     /// Get the currency symbol
-    pub fn symbol(&self) -> &'static str {
-        self.def().symbol
+    pub fn symbol(&self) -> &str {
+        match self {
+            Currency::Configured(code) => code.as_str(),
+            _ => self.def().map_or("", |d| d.symbol),
+        }
     }
 
-    /// Get the ISO 4217 code
-    pub fn code(&self) -> &'static str {
-        self.def().code
+    /// Get the currency code (ISO 4217 for fiat)
+    pub fn code(&self) -> &str {
+        match self {
+            Currency::Configured(code) => code.as_str(),
+            _ => self.def().map_or("", |d| d.code),
+        }
     }
 
     /// Check if symbol appears after the number
     pub fn symbol_after(&self) -> bool {
-        self.def().symbol_after
+        self.def().is_some_and(|d| d.symbol_after)
     }
 
     /// Get the number of decimal places used when displaying this currency
     pub fn display_precision(&self) -> u32 {
-        self.def().display_precision
+        self.def()
+            .map_or(CRYPTO_DISPLAY_PRECISION, |d| d.display_precision)
     }
 
     /// Check if this is a cryptocurrency (vs fiat)
     pub fn is_crypto(&self) -> bool {
-        self.def().is_crypto
+        self.def().is_none_or(|d| d.is_crypto)
     }
 
-    /// Get CoinGecko API ID (for crypto price fetching)
+    /// CoinGecko API id of a built-in cryptocurrency. Configured ones have no
+    /// id here: the adapter that registers them maps them to a provider.
     pub fn coingecko_id(&self) -> Option<&'static str> {
-        self.def().coingecko_id
+        self.def().and_then(|d| d.coingecko_id)
     }
 
     /// Get all currency symbols (for UI highlighting)
@@ -546,6 +596,7 @@ impl<'de> Deserialize<'de> for Currency {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let code = String::deserialize(deserializer)?;
         Currency::from_code(&code)
+            .or_else(|| CryptoCode::new(&code).map(Currency::Configured))
             .ok_or_else(|| serde::de::Error::custom(format!("unknown currency: {code}")))
     }
 }
@@ -576,7 +627,7 @@ mod tests {
     #[test]
     fn test_all_currencies_have_defs() {
         for currency in Currency::all() {
-            let def = currency.def();
+            let def = currency.def().unwrap();
             assert_eq!(def.currency, currency);
             assert!(!def.symbol.is_empty());
             assert!(!def.code.is_empty());
@@ -606,5 +657,23 @@ mod tests {
         assert_eq!(serde_json::to_string(&Currency::EUR).unwrap(), "\"EUR\"");
         assert_eq!(serde_json::to_string(&thb).unwrap(), "\"THB\"");
         assert_eq!(serde_json::from_str::<Currency>("\"THB\"").unwrap(), thb);
+        let hype = Currency::Configured(CryptoCode::new("hype").unwrap());
+        assert_eq!(serde_json::to_string(&hype).unwrap(), "\"HYPE\"");
+        assert_eq!(serde_json::from_str::<Currency>("\"HYPE\"").unwrap(), hype);
+    }
+
+    #[test]
+    fn configured_crypto_codes_are_inline_and_validated() {
+        let code = CryptoCode::new("xeqm").unwrap();
+        assert_eq!(code.as_str(), "XEQM");
+        let currency = Currency::Configured(code);
+        assert_eq!(currency.code(), "XEQM");
+        assert_eq!(currency.symbol(), "XEQM");
+        assert!(currency.is_crypto());
+        assert_eq!(currency.coingecko_id(), None);
+        assert!(currency.def().is_none());
+        for bad in ["", "x", "1INCH", "HY-PE", "ABCDEFGHIJKLM", "ÉTH"] {
+            assert!(CryptoCode::new(bad).is_none(), "{bad}");
+        }
     }
 }

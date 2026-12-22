@@ -88,13 +88,18 @@ struct Args {
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
-    let (settings, warning) = numr_cli::config::load_settings();
+    let (mut settings, warning) = numr_cli::config::load_settings();
     let options = settings.display;
     if let Some(warning) = warning {
         eprintln!("Warning: {warning}");
     }
 
     let mut engine = Engine::new();
+    let crypto = numr_core::crypto::apply_crypto_config(&mut engine, &settings.crypto);
+    for warning in &crypto.warnings {
+        eprintln!("Warning: {warning}");
+    }
+    settings.fetch.extra_coingecko_ids = crypto.coingecko_ids;
     let cache_age = match engine.load_rates_from_cache() {
         Ok(age) => age,
         Err(error) => {

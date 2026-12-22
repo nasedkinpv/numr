@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use rust_decimal::MathematicalOps;
 
 use crate::cache::RateCache;
+use crate::crypto::CryptoNames;
 use crate::error::EvalError;
 use crate::parser::{Ast, BinaryOp, Expr};
 use crate::types::{unit, Currency, NumberBase, Value};
@@ -16,6 +17,7 @@ use crate::types::{unit, Currency, NumberBase, Value};
 pub struct EvalContext {
     pub(crate) variables: HashMap<String, Value>,
     pub(crate) rate_cache: RateCache,
+    pub(crate) crypto: CryptoNames,
 }
 
 impl EvalContext {
@@ -24,7 +26,18 @@ impl EvalContext {
         Self {
             variables: HashMap::new(),
             rate_cache: RateCache::default(),
+            crypto: CryptoNames::default(),
         }
+    }
+
+    /// The currency a bare word names when no variable or constant shadows it.
+    pub(crate) fn currency_identifier(&self, name: &str) -> Option<Currency> {
+        Currency::iso_identifier(name).or_else(|| self.crypto.get(name))
+    }
+
+    /// The currency a conversion target names; registered crypto never shares a unit name.
+    pub(crate) fn conversion_target(&self, target: &str) -> Option<Currency> {
+        Currency::conversion_target(target).or_else(|| self.crypto.get(target))
     }
 
     /// Set exchange rates (for testing or offline mode)
@@ -92,7 +105,11 @@ fn eval_expr(expr: &Expr, ctx: &EvalContext) -> Value {
             .or_else(|| math_constant(name))
             // An uppercase ISO code that is not a variable or constant: `500 THB`
             // parses as 500 × THB, and THB stands for one unit of the currency.
-            .or_else(|| Currency::iso_identifier(name).map(|c| Value::currency(Decimal::ONE, c)))
+            // The same goes for a cryptocurrency configured on this engine.
+            .or_else(|| {
+                ctx.currency_identifier(name)
+                    .map(|c| Value::currency(Decimal::ONE, c))
+            })
             .unwrap_or_else(|| Value::Error(EvalError::UnknownVariable(name.clone()))),
 
         Expr::BinaryOp { op, left, right } => {
@@ -571,7 +588,7 @@ fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
         return eval_number_base_conversion(value, base);
     }
 
-    if let Some(target_currency) = Currency::conversion_target(target) {
+    if let Some(target_currency) = ctx.conversion_target(target) {
         if let Value::Currency { amount, currency } = value {
             return convert_currency(amount, currency, target_currency, ctx);
         }

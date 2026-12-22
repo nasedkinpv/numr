@@ -40,9 +40,12 @@ struct CachedRates {
     codes: std::collections::BTreeSet<String>,
 }
 
+/// Codes of the built-in and ISO currencies.
 #[cfg(not(target_arch = "wasm32"))]
 fn registry_codes() -> impl Iterator<Item = &'static str> {
-    Currency::all().map(|currency| currency.code())
+    Currency::all()
+        .filter_map(|currency| currency.def())
+        .map(|definition| definition.code)
 }
 
 /// Cache for exchange rates
@@ -50,6 +53,8 @@ fn registry_codes() -> impl Iterator<Item = &'static str> {
 pub struct RateCache {
     pub(crate) rates: HashMap<(Currency, Currency), Decimal>,
     pub(crate) snapshot: crate::RateNeeds,
+    /// Cryptocurrencies configured on the owning engine, resolved by code in rate tables
+    configured: Vec<Currency>,
 }
 
 impl RateCache {
@@ -58,7 +63,33 @@ impl RateCache {
         Self {
             rates: HashMap::new(),
             snapshot: crate::RateNeeds::NONE,
+            configured: Vec::new(),
         }
+    }
+
+    /// Accept rates for a cryptocurrency configured on the owning engine.
+    pub fn add_configured_currency(&mut self, currency: Currency) {
+        if !self.configured.contains(&currency) {
+            self.configured.push(currency);
+        }
+    }
+
+    /// Codes a rate table must have been fetched for to be complete.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn known_codes(&self) -> impl Iterator<Item = &str> {
+        registry_codes()
+            .map(|code| -> &str { code })
+            .chain(self.configured.iter().map(Currency::code))
+    }
+
+    /// The currency a rate table code stands for: built-in, ISO, or configured.
+    fn resolve(&self, code: &str) -> Option<Currency> {
+        Currency::from_code(code).or_else(|| {
+            self.configured
+                .iter()
+                .copied()
+                .find(|currency| currency.code().eq_ignore_ascii_case(code))
+        })
     }
 
     /// Set an exchange rate
@@ -149,7 +180,8 @@ impl RateCache {
     }
 
     /// Load a cache from an explicit path and return its age.
-    /// Returns None when the cache is missing, expired or predates a registry currency.
+    /// Returns None when the cache is missing, expired or predates a
+    /// registry currency or one configured on the owning engine.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_from_path(&mut self, path: &Path) -> Result<Option<Duration>, RateError> {
         let content = match fs::read_to_string(path) {
@@ -169,7 +201,7 @@ impl RateCache {
             return Ok(None); // Expired
         }
 
-        let complete = registry_codes().all(|code| cached.codes.contains(code));
+        let complete = self.known_codes().all(|code| cached.codes.contains(code));
         if !complete {
             return Ok(None); // Written before a currency was added
         }
@@ -199,6 +231,7 @@ impl RateCache {
         raw_rates: &HashMap<String, Decimal>,
     ) -> Result<(), RateError> {
         let mut validation_cache = Self::new();
+        validation_cache.configured.clone_from(&self.configured);
         validation_cache.apply_raw_rates(raw_rates)?;
 
         let duration = SystemTime::now()
@@ -208,13 +241,13 @@ impl RateCache {
 
         let supported_rates = raw_rates
             .iter()
-            .filter(|(code, _)| Currency::from_code(code).is_some())
+            .filter(|(code, _)| self.resolve(code).is_some())
             .map(|(code, rate)| (code.clone(), *rate))
             .collect();
         let cached = CachedRates {
             timestamp: now,
             rates: supported_rates,
-            codes: registry_codes().map(str::to_string).collect(),
+            codes: self.known_codes().map(str::to_string).collect(),
         };
 
         let content = serde_json::to_string_pretty(&cached).map_err(RateError::Serialize)?;
@@ -246,7 +279,7 @@ impl RateCache {
         staged.snapshot = crate::RateNeeds::NONE;
         let mut applied = 0usize;
         for (code, rate) in raw_rates {
-            if let Some(currency) = Currency::from_code(code) {
+            if let Some(currency) = self.resolve(code) {
                 let result = if currency.is_crypto() {
                     // Crypto: 1 TOKEN = X USD
                     staged.try_set_rate(currency, Currency::USD, *rate)

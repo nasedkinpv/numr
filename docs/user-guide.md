@@ -139,9 +139,13 @@ crypto_rates_url = "https://api.coingecko.com/api/v3/simple/price"
 
 [api.keys]
 coingecko_api_key = "your-key-here"
+
+[crypto]                # Optional extra cryptocurrencies; see "Configured cryptocurrencies"
+HYPE = "hyperliquid"
+XEQM = { id = "xeqm-labs", aliases = ["exiom"] }
 ```
 
-The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs, fallback, keys); the `[files]` section is TUI-only. CoinGecko API key header (demo vs pro) is selected automatically based on the URL host.
+The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs, fallback, keys); the TUI and `numr-cli` read `[crypto]`; the `[files]` section is TUI-only. CoinGecko API key header (demo vs pro) is selected automatically based on the URL host.
 
 ### Saving on quit
 
@@ -173,9 +177,29 @@ Every other ISO 4217 fiat code the fiat source publishes also works, written as 
 
 These currencies have no built-in default rate: they convert once live rates are loaded from the cache or the fiat source.
 
+#### Configured cryptocurrencies
+
+Any coin listed on CoinGecko can be added in the `[crypto]` section of `config.toml`: the key is the code you type, the value is the CoinGecko API id (the "API id" shown on the coin's CoinGecko page), optionally with extra aliases:
+
+```toml
+[crypto]
+HYPE = "hyperliquid"
+XEQM = { id = "xeqm-labs", aliases = ["exiom"] }
+```
+
+Then `1 hype in usd`, `100 usd in XEQM`, and `1 exiom in eur` work in the TUI and `numr-cli`, and their prices are fetched with the other crypto rates. Like built-in currencies, configured codes and aliases work in any case. Codes are 2 to 12 letters or digits starting with a letter. Nothing already in numr changes meaning:
+
+- a code that is already a currency, unit, function, or keyword is skipped with a warning (`BTC`, `KM`);
+- an alias with another meaning is skipped with a warning; the rest of the entry still works;
+- variables still win: after `hype = 3`, `2 hype` is `6`.
+
+Configured coins have no default rate: they convert once live prices are loaded. Each document's engine holds its own list, so nothing is shared between engines; web pages register coins on their own engine with `WasmEngine.register_crypto`.
+
+The `[crypto]` section is read only by the TUI and `numr-cli`. numr.cc and the desktop app do not know these coins, so a document that uses them shows errors there.
+
 ### Exchange rates
 
-Native adapters explicitly load and share `rates.json` in the config directory, with a 1-hour expiry and atomic cache replacement. A cache written before a currency was added to numr is treated as missing, so new currencies get live rates right away. Rates are fetched only for documents that name a currency outside comments; plain math never touches the network. Fiat rates are refreshed after an hour; when a document names a cryptocurrency, rates are refreshed after 10 minutes:
+Native adapters explicitly load and share `rates.json` in the config directory, with a 1-hour expiry and atomic cache replacement. A cache written before a currency was added to numr or to `[crypto]` is treated as missing, so new currencies get live rates right away. Rates are fetched only for documents that name a currency outside comments; plain math never touches the network. Fiat rates are refreshed after an hour; when a document names a cryptocurrency, rates are refreshed after 10 minutes:
 
 - **TUI**: Loads the cache; while the document names a currency and the rates are too old for it, refreshes them in the background without blocking the event loop, retrying failures after a minute. The footer shows the age of the rates (`rates 3m ago`); `Ctrl+r` still refreshes on demand.
 - **CLI/REPL**: Loads the cache, then fetches right before the first input that names a currency when the cached rates are too old for it; a long REPL session refreshes them the same way.

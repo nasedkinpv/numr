@@ -4,10 +4,10 @@
 //! It's gated behind the "fetch" feature to keep numr-core WASM-compatible by default.
 
 use crate::error::RateError;
-use crate::types::Currency;
+use crate::types::{Currency, CURRENCIES};
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 pub const DEFAULT_FIAT_RATES_URL: &str = "https://open.er-api.com/v6/latest/USD";
@@ -22,6 +22,9 @@ pub struct FetchConfig {
     pub fiat_rates_fallback_url: Option<String>,
     pub crypto_rates_url: String,
     pub coingecko_api_key: Option<String>,
+    /// CoinGecko ids of cryptocurrencies configured on the engine, by code
+    /// (`HYPE` -> `hyperliquid`). Built-in ones need no entry.
+    pub extra_coingecko_ids: BTreeMap<String, String>,
 }
 
 impl Default for FetchConfig {
@@ -31,6 +34,7 @@ impl Default for FetchConfig {
             fiat_rates_fallback_url: None,
             crypto_rates_url: DEFAULT_CRYPTO_RATES_URL.to_string(),
             coingecko_api_key: None,
+            extra_coingecko_ids: BTreeMap::new(),
         }
     }
 }
@@ -47,6 +51,7 @@ impl FetchConfig {
             fiat_rates_fallback_url: self.fiat_rates_fallback_url.and_then(set),
             crypto_rates_url: set(self.crypto_rates_url).unwrap_or(defaults.crypto_rates_url),
             coingecko_api_key: self.coingecko_api_key.and_then(set),
+            extra_coingecko_ids: self.extra_coingecko_ids,
         }
     }
 }
@@ -95,7 +100,10 @@ pub async fn fetch_rates_with_config(config: &FetchConfig) -> Result<FetchResult
 
     // Fiat quotes use the inverse convention. Never accept a crypto price
     // from that endpoint, even when the crypto request fails.
-    rates.retain(|code, _| !Currency::from_code(code).is_some_and(|c| c.is_crypto()));
+    rates.retain(|code, _| {
+        !config.extra_coingecko_ids.contains_key(code)
+            && !Currency::from_code(code).is_some_and(|c| c.is_crypto())
+    });
     match crypto_result {
         Ok(crypto_rates) => rates.extend(crypto_rates),
         Err(e) => warnings.push(format!("crypto rates unavailable: {e}")),
@@ -155,10 +163,17 @@ async fn fetch_crypto_prices(
     client: &reqwest::Client,
     config: &FetchConfig,
 ) -> Result<HashMap<String, Decimal>, RateError> {
-    // Get crypto IDs from the currency registry (single source of truth)
-    let crypto_currencies: Vec<_> = Currency::all()
-        .filter(|c| c.is_crypto())
-        .filter_map(|c| c.coingecko_id().map(|id| (id, c.code())))
+    // Built-in crypto ids from the registry, then the configured ones
+    let crypto_currencies: Vec<(&str, &str)> = CURRENCIES
+        .iter()
+        .filter(|d| d.is_crypto)
+        .filter_map(|d| d.coingecko_id.map(|id| (id, d.code)))
+        .chain(
+            config
+                .extra_coingecko_ids
+                .iter()
+                .map(|(code, id)| (id.as_str(), code.as_str())),
+        )
         .collect();
 
     if crypto_currencies.is_empty() {
@@ -182,7 +197,7 @@ async fn fetch_crypto_prices(
     for (coingecko_id, code) in &crypto_currencies {
         if let Some(price) = data.get(*coingecko_id) {
             if let Some(usd) = price.usd {
-                rates.insert(code.to_string(), usd);
+                rates.insert(code.to_ascii_uppercase(), usd);
             }
         }
     }
@@ -353,13 +368,20 @@ mod tests {
 
     #[tokio::test]
     async fn failed_crypto_fetch_does_not_import_inverse_fiat_quotes() {
-        let fiat = StubServer::start("200 OK", r#"{"rates":{"EUR":0.92,"BTC":0.00001}}"#);
+        let fiat = StubServer::start(
+            "200 OK",
+            r#"{"rates":{"EUR":0.92,"BTC":0.00001,"HYPE":0.02}}"#,
+        );
         let crypto = StubServer::start("503 Service Unavailable", "");
         let mut config = fiat_config(&fiat.url, None);
         config.crypto_rates_url = crypto.url.clone();
+        config
+            .extra_coingecko_ids
+            .insert("HYPE".to_string(), "hyperliquid".to_string());
         let result = fetch_rates_with_config(&config).await.unwrap();
         assert!(result.rates.contains_key("EUR"));
         assert!(!result.rates.contains_key("BTC"));
+        assert!(!result.rates.contains_key("HYPE"));
         assert!(result.warning.unwrap().contains("crypto rates unavailable"));
     }
 
@@ -501,9 +523,10 @@ mod tests {
     #[test]
     fn test_crypto_currencies_have_coingecko_ids() {
         // Verify that crypto currencies have CoinGecko IDs for fetching
-        let crypto_currencies: Vec<_> = Currency::all()
-            .filter(|c| c.is_crypto())
-            .filter_map(|c| c.coingecko_id().map(|id| (id, c.code())))
+        let crypto_currencies: Vec<_> = CURRENCIES
+            .iter()
+            .filter(|d| d.is_crypto)
+            .filter_map(|d| d.coingecko_id.map(|id| (id, d.code)))
             .collect();
 
         // Should have at least BTC, ETH, SOL

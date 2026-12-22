@@ -1,6 +1,6 @@
 //! Minimal UI rendering
 
-use std::collections::HashSet;
+use numr_editor::Names;
 
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
@@ -362,7 +362,7 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn highlighted_value_line(text: &str) -> Line<'static> {
-    highlight_line(text, &HashSet::new())
+    highlight_line(text, &Names::default())
 }
 
 fn total_line(text: &str) -> Line<'static> {
@@ -595,7 +595,7 @@ mod tests {
 
     /// Extract (text, color) pairs from tokenized spans for testing
     fn tokenize_to_pairs(input: &str) -> Vec<(String, Color)> {
-        tokenize_and_style(input, &HashSet::new())
+        tokenize_and_style(input, &Names::default())
             .into_iter()
             .map(|span| {
                 let text = span.content.to_string();
@@ -680,15 +680,21 @@ mod tests {
 
     #[test]
     fn test_known_variable_reference() {
-        let pairs = tokenize_and_style("100 + tax", &HashSet::from(["tax".to_string()]))
-            .into_iter()
-            .map(|span| {
-                (
-                    span.content.to_string(),
-                    span.style.fg.unwrap_or(Color::Reset),
-                )
-            })
-            .collect::<Vec<_>>();
+        let pairs = tokenize_and_style(
+            "100 + tax",
+            &Names {
+                variables: std::collections::HashSet::from(["tax".to_string()]),
+                ..Names::default()
+            },
+        )
+        .into_iter()
+        .map(|span| {
+            (
+                span.content.to_string(),
+                span.style.fg.unwrap_or(Color::Reset),
+            )
+        })
+        .collect::<Vec<_>>();
         assert!(has_token(&pairs, "tax", palette::VARIABLE));
     }
 

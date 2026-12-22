@@ -30,6 +30,7 @@ use std::str::FromStr;
 
 pub mod cache;
 pub mod catalog;
+pub mod crypto;
 pub mod error;
 pub mod eval;
 pub mod parser;
@@ -50,9 +51,9 @@ pub use eval::EvalContext;
 pub use parser::{parse_line, try_parse_exact, Ast, BinaryOp, Expr};
 use refresh::RateNeeds;
 pub use types::{
-    format_currency_value, format_number, CompoundUnit, Currency, CurrencyDef, DecimalPlaces,
-    Dimensions, DisplayOptions, InvalidDecimalPlaces, IsoFiat, NumberBase, RuntimeUnitDef, Value,
-    CURRENCIES, ISO_FIAT_CODES, UNITS,
+    format_currency_value, format_number, CompoundUnit, CryptoCode, Currency, CurrencyDef,
+    DecimalPlaces, Dimensions, DisplayOptions, InvalidDecimalPlaces, IsoFiat, NumberBase,
+    RuntimeUnitDef, Value, CURRENCIES, ISO_FIAT_CODES, UNITS,
 };
 
 // Re-export Decimal for tests and external use
@@ -156,7 +157,7 @@ impl References {
                 match ctx.get_variable(name) {
                     Some(Value::Currency { currency, .. }) => self.rates.include(*currency),
                     None => {
-                        if let Some(currency) = Currency::iso_identifier(name) {
+                        if let Some(currency) = ctx.currency_identifier(name) {
                             self.rates.include(currency);
                         }
                     }
@@ -171,7 +172,7 @@ impl References {
             Expr::PercentageOf { value, .. } => self.visit(value, ctx),
             Expr::Conversion { value, target_unit } => {
                 self.visit(value, ctx);
-                if let Some(currency) = Currency::conversion_target(target_unit) {
+                if let Some(currency) = ctx.conversion_target(target_unit) {
                     self.rates.include(currency);
                 }
             }
@@ -493,6 +494,40 @@ impl Engine {
             self.eval(line);
         }
         self.lines[start..].to_vec()
+    }
+
+    /// Add a cryptocurrency to this engine only, by its code (2 to 12 letters or
+    /// digits, any case) and optional aliases. Like built-in currencies it is
+    /// recognized in any case, but variables still shadow it, and a code that
+    /// already means something (a currency, unit, function, or keyword) is refused.
+    /// Aliases with another meaning are skipped and reported. Rates for it are
+    /// accepted under its code once registered; which provider supplies them is
+    /// up to the adapter. Registering the same code again adds aliases.
+    pub fn register_crypto(
+        &mut self,
+        code: &str,
+        aliases: &[&str],
+    ) -> Result<crypto::RegisteredCrypto, crypto::CryptoError> {
+        let registered = self.context.crypto.register(code, aliases)?;
+        self.context
+            .rate_cache
+            .add_configured_currency(registered.currency);
+        Ok(registered)
+    }
+
+    /// Cryptocurrencies registered on this engine.
+    #[must_use]
+    pub fn configured_crypto(&self) -> Vec<Currency> {
+        self.context.crypto.currencies()
+    }
+
+    /// Every spelling of the cryptocurrencies registered on this engine,
+    /// lowercase, for syntax highlighting.
+    #[must_use]
+    pub fn configured_crypto_words(&self) -> Vec<String> {
+        let mut words: Vec<String> = self.context.crypto.words().map(str::to_string).collect();
+        words.sort();
+        words
     }
 
     /// Clear all lines and variables

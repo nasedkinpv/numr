@@ -1,17 +1,19 @@
-//! Read the display preferences and `[api]` endpoints shared with the native TUI
+//! Read the display preferences, `[api]` endpoints and `[crypto]` entries shared with the native TUI
 //! configuration. Only the keys the CLI uses are parsed; everything else is ignored.
 use directories::ProjectDirs;
+use numr_core::crypto::CryptoConfig;
 use numr_core::{
     DecimalPlaces, DisplayOptions, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL,
 };
 use serde::Deserialize;
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Config {
     preferences: Preferences,
     api: Api,
+    crypto: BTreeMap<String, CryptoConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -51,6 +53,8 @@ impl Default for Api {
 pub struct Settings {
     pub display: DisplayOptions,
     pub fetch: FetchConfig,
+    /// `[crypto]` entries, registered on the engine with `numr_core::crypto::apply_crypto_config`
+    pub crypto: BTreeMap<String, CryptoConfig>,
 }
 
 /// Load the CLI settings without modifying the shared configuration file.
@@ -95,8 +99,10 @@ impl From<Config> for Settings {
                 fiat_rates_fallback_url: api.fiat_rates_fallback_url,
                 crypto_rates_url: api.crypto_rates_url,
                 coingecko_api_key: api.keys.coingecko_api_key,
+                extra_coingecko_ids: BTreeMap::new(),
             }
             .normalized(),
+            crypto: config.crypto,
         }
     }
 }
@@ -120,6 +126,17 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn crypto_section_is_read_as_configured() {
+        let config: Config = toml::from_str(
+            "[crypto]\nHYPE = \"hyperliquid\"\nXEQM = { id = \"xeqm-labs\", aliases = [\"exiom\"] }\n",
+        )
+        .unwrap();
+        let settings = Settings::from(config);
+        assert_eq!(settings.crypto["HYPE"].id(), "hyperliquid");
+        assert_eq!(settings.crypto["XEQM"].aliases(), ["exiom"]);
     }
 
     #[test]

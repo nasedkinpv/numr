@@ -66,7 +66,7 @@ pub struct CurrencyMetadata {
 #[must_use]
 pub fn currency_catalog() -> Vec<CurrencyMetadata> {
     Currency::all()
-        .map(|currency| currency.def())
+        .filter_map(|currency| currency.def())
         .map(|definition| CurrencyMetadata {
             code: definition.code,
             symbol: definition.symbol,
