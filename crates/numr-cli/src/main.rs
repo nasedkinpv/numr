@@ -191,7 +191,7 @@ fn print_evaluated(input: &str, result: &Value, quiet: bool, options: DisplayOpt
             println!("{input}");
         } else {
             // Pad input to align results
-            let padding = 40usize.saturating_sub(input.len());
+            let padding = 40usize.saturating_sub(input.chars().count());
             println!("{}{:>width$} = {}", input, "", result_str, width = padding);
         }
     }

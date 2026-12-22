@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use directories::ProjectDirs;
 
-use crate::persistence::atomic_write;
+use numr_core::persistence::atomic_write;
 
 pub const EXTENSION: &str = "numr";
 

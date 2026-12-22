@@ -1,6 +1,6 @@
 //! The open document: its lines, results and the text derived from them.
 
-use crate::persistence::atomic_write;
+use numr_core::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, RateError, Value};
 use numr_editor::{char_to_byte_idx, Names};
 use std::collections::HashMap;
@@ -296,6 +296,16 @@ impl Document {
             Some((line + 1, 0))
         } else {
             None
+        }
+    }
+
+    /// Delete the characters `range` of a line.
+    pub fn delete_range(&mut self, line: usize, range: std::ops::Range<usize>) {
+        if let Some(text) = self.lines.get_mut(line).filter(|_| !range.is_empty()) {
+            let start = char_to_byte_idx(text, range.start);
+            let end = char_to_byte_idx(text, range.end);
+            text.replace_range(start..end, "");
+            self.recalculate();
         }
     }
 

@@ -52,3 +52,20 @@ fn server_uses_rounded_values_in_subsequent_calculations() {
     assert_eq!(responses[0]["result"]["value"], "1.23");
     assert_eq!(responses[1]["result"]["value"], "12346");
 }
+
+#[test]
+fn file_results_align_after_non_ascii_text() {
+    let path = std::env::temp_dir().join(format!("numr-align-{}.numr", std::process::id()));
+    std::fs::write(&path, "plain: 5\nкофе: 5\n").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_numr-cli"))
+        .arg("-f")
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in text.lines() {
+        let column = line.chars().position(|c| c == '=');
+        assert_eq!(column, Some(41), "{line}");
+    }
+}

@@ -5,7 +5,6 @@ mod config;
 mod documents;
 mod handlers;
 mod line_layout;
-mod persistence;
 mod picker;
 mod popups;
 mod theme;

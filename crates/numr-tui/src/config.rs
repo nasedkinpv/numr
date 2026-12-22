@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use crate::persistence::atomic_write;
+use numr_core::persistence::atomic_write;
 
 /// Main configuration struct
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

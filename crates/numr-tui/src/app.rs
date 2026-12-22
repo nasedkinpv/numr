@@ -411,31 +411,31 @@ impl App {
             return;
         }
 
-        while self.view.cursor_x > 0
-            && self
-                .document
-                .line(self.view.cursor_y)
-                .and_then(|line| line.chars().nth(self.view.cursor_x - 1))
-                .is_some_and(char::is_whitespace)
-        {
-            self.delete_char();
-        }
-        while self.view.cursor_x > 0
-            && self
-                .document
-                .line(self.view.cursor_y)
-                .and_then(|line| line.chars().nth(self.view.cursor_x - 1))
-                .is_some_and(|c| !c.is_whitespace())
-        {
-            self.delete_char();
-        }
+        let line = self.document.line(self.view.cursor_y).unwrap_or("");
+        let before: Vec<char> = line.chars().take(self.view.cursor_x).collect();
+        let word_end = before
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .map_or(0, |i| i + 1);
+        let word_start = before[..word_end]
+            .iter()
+            .rposition(|c| c.is_whitespace())
+            .map_or(0, |i| i + 1);
+        self.delete_back_to(word_start);
     }
 
     /// Delete from the cursor to the beginning of the current line.
     pub fn delete_to_line_start(&mut self) {
-        while self.view.cursor_x > 0 {
-            self.delete_char();
-        }
+        self.delete_back_to(0);
+    }
+
+    /// Delete the text between a column of the current line and the cursor.
+    fn delete_back_to(&mut self, column: usize) {
+        self.document
+            .delete_range(self.view.cursor_y, column..self.view.cursor_x);
+        self.view.cursor_x = column;
+        self.view
+            .ensure_cursor_visible(&self.document, self.wrap_mode);
     }
 
     /// Clear the whole document (Ctrl+n)
@@ -668,6 +668,23 @@ impl Default for App {
             config: Config::default(),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn deleting_back_removes_whole_characters_and_keeps_the_rest() {
+    let mut app = App::default();
+    app.set_lines_for_test(vec!["цена  é🧮 = 5".into()]);
+    for _ in 0..8 {
+        app.move_right();
+    }
+    app.delete_word_backward();
+    assert_eq!((app.lines()[0].as_str(), app.cursor_x()), ("цена   = 5", 6));
+    app.delete_word_backward();
+    assert_eq!((app.lines()[0].as_str(), app.cursor_x()), (" = 5", 0));
+    app.move_right();
+    app.delete_to_line_start();
+    assert_eq!((app.lines()[0].as_str(), app.cursor_x()), ("= 5", 0));
 }
 
 #[cfg(test)]
