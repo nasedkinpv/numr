@@ -8,6 +8,8 @@ See the [README](../README.md#usage) for installation, CLI usage, operations, an
 
 You can label a calculation: `coffee: .5 * 4`, `Item 1: 500`, `Rent (march): 500`. `=` always assigns to the word before it, so `Q1 revenue = 1200` sets `revenue`. A label cannot contain a calculation: `x + 2: 7` is an error. Malformed numbers such as `1.5.2` and `1__000` are errors. Use `#` or `//` for notes containing numbers or operators.
 
+Variable names may use letters of any alphabet: `håhå = 15`, `цена = 100`. After a name, `-`, `+` and `(` are part of the calculation, so close a label with `:` before them: `аренда: -500`.
+
 A comment that starts with three or more dashes is a separator: `# ---` or `# --- Trip`. The TUI and the web editor draw it as a line across the text and the results, and show the source while the cursor is on it. Separators do not reset `total`.
 
 ## Keybindings (TUI)

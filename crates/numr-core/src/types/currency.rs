@@ -165,7 +165,7 @@ pub static CURRENCIES: &[CurrencyDef] = &[
         currency: Currency::PLN,
         symbol: "zł",
         code: "PLN",
-        aliases: &["zł", "pln", "zloty"],
+        aliases: &["zł", "pln", "zloty", "złoty", "złote", "złotych"],
         symbol_after: true,
         display_precision: FIAT_DISPLAY_PRECISION,
         is_crypto: false,

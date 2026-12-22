@@ -174,7 +174,11 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 text: num,
                 token_type: TokenType::Number,
             });
-        } else if is_currency_symbol(c) {
+        } else if is_currency_symbol(c)
+            // `Ł` is a symbol in `5 Ł`, but a letter in `Łódź`.
+            && !(c.is_alphabetic()
+                && chars.get(i + 1).is_some_and(|c| c.is_alphabetic() || *c == '_'))
+        {
             // Currency symbols (from registry)
             tokens.push(Token {
                 text: c.to_string(),
@@ -388,6 +392,14 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_letter_currency_symbol_does_not_split_a_word() {
+        let tokens = tokenize("Łódź = 5 Ł");
+        assert!(has_token(&tokens, "Łódź", TokenType::Variable));
+        assert!(has_token(&tokens, "Ł", TokenType::Currency));
+        assert!(has_token(&tokenize("Ł5"), "Ł", TokenType::Currency));
+    }
 
     #[test]
     fn a_label_is_one_token_and_keeps_the_text() {

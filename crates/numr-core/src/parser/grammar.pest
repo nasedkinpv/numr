@@ -15,8 +15,8 @@ calculation = { term ~ (operation ~ term)* }
 
 // Only plain words may trail an expression. Use # or // for arbitrary notes.
 trailing_text = @{
-    !(("in" | "to" | "of" | "x") ~ !(ASCII_ALPHANUMERIC | "_"))
-    ~ ASCII_ALPHA ~ (ASCII_ALPHA | "_" | " " | "\t" | "'" | ",")* ~ ("!" | "?" | ".")?
+    !(("in" | "to" | "of" | "x") ~ !name_char)
+    ~ ALPHABETIC ~ (ALPHABETIC | "_" | " " | "\t" | "'" | ",")* ~ ("!" | "?" | ".")?
 }
 
 // -----------------------------------------------------------------------------
@@ -83,14 +83,14 @@ number = @{
 // Percentages: "20%"
 percentage = { number ~ "%" }
 
-// Degree symbol is not an ASCII identifier and, per SI convention, has no space.
+// Degree symbol is not a letter and, per SI convention, has no space.
 angle_value = { number ~ "°" }
 
 // Currency values: "$100", "100 USD", "100$"
 // Currency values with symbols: "$100", "100$"
 currency_value = {
     (currency_symbol ~ number)
-    | (number ~ currency_symbol)
+    | (number ~ !word_from_symbol ~ currency_symbol)
 }
 
 // Suffixed number: "100 USD", "5 km", "100 x" (implicit multiplication), "20 in" (inches)
@@ -99,7 +99,7 @@ suffixed_number = { number ~ !keyword_with_target ~ identifier }
 
 // Helper to identify when "in" or "to" are used as conversion operators
 // Must be a standalone word followed by an identifier to be a conversion
-keyword_with_target = @{ ("in" | "to") ~ !(ASCII_ALPHANUMERIC | "_") ~ WHITESPACE+ ~ identifier }
+keyword_with_target = @{ ("in" | "to") ~ !name_char ~ WHITESPACE+ ~ identifier }
 
 // -----------------------------------------------------------------------------
 // CURRENCIES
@@ -109,6 +109,10 @@ keyword_with_target = @{ ("in" | "to") ~ !(ASCII_ALPHANUMERIC | "_") ~ WHITESPAC
 // Fiat: $ € £ ¥ ₽ ₪ ₹ ₩ ₴ ₸
 // Crypto: ₿ Ξ ◎ ₮ ₳ Ð Ł
 currency_symbol = { "$" | "€" | "£" | "¥" | "₽" | "₪" | "₹" | "₩" | "₴" | "₸" | "₿" | "Ξ" | "◎" | "₮" | "₳" | "Ð" | "Ł" | "zł" }
+
+// Symbols made of letters also start ordinary words: "2 złoto" is not "2 zł".
+letter_symbol = _{ "Ξ" | "Ð" | "Ł" | "zł" }
+word_from_symbol = @{ letter_symbol ~ name_char }
 
 // -----------------------------------------------------------------------------
 // CONVERSION TARGETS
@@ -120,7 +124,9 @@ target_unit = { identifier }
 // IDENTIFIERS AND VARIABLES
 // -----------------------------------------------------------------------------
 
-identifier = @{ "_" | (ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")*) }
+// Letters of any alphabet: "håhå", "цена". "Ł5" stays an amount.
+name_char = _{ ALPHABETIC | ASCII_DIGIT | "_" }
+identifier = @{ "_" | (!(letter_symbol ~ ASCII_DIGIT) ~ ALPHABETIC ~ name_char*) }
 variable_ref = { identifier }
 
 // -----------------------------------------------------------------------------
