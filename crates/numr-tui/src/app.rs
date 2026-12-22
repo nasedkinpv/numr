@@ -1,8 +1,10 @@
 //! Application state and logic
 
 use crate::config::Config;
+use crate::documents::{self, Library, LibraryError};
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
+use crate::picker::{PendingAction, Picker, PickerMode};
 use numr_core::{
     refresh::RefreshState, Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value,
 };
@@ -186,13 +188,29 @@ impl Document {
         Ok(())
     }
 
+    /// Switch to another file. On a load error nothing changes: the previous
+    /// file stays open, so a later save cannot overwrite the unreadable one.
+    pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        let previous = self.path.replace(path);
+        let result = self.load();
+        if result.is_err() {
+            self.path = previous;
+        }
+        result
+    }
+
+    /// The file contents a save writes.
+    pub fn contents(&self) -> String {
+        let mut contents = self.lines.join("\n");
+        contents.push('\n');
+        contents
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
         let path = self.path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "document has no save path")
         })?;
-        let mut contents = self.lines.join("\n");
-        contents.push('\n');
-        atomic_write(path, contents.as_bytes())?;
+        atomic_write(path, self.contents().as_bytes())?;
         self.dirty = false;
         Ok(())
     }
@@ -701,6 +719,50 @@ impl Default for ViewState {
     }
 }
 
+/// What a document operation does with unsaved changes of the open document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsavedChanges {
+    /// Keep the modified document open and fail with `DocumentError::Unsaved`
+    Refuse,
+    /// Drop the changes
+    Discard,
+}
+
+#[derive(Debug)]
+pub enum DocumentError {
+    /// The open document has unsaved changes
+    Unsaved,
+    /// The operation does not apply to the open document
+    Open,
+    Library(LibraryError),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DocumentError::Unsaved => f.write_str("the open document has unsaved changes"),
+            DocumentError::Open => f.write_str("the document is open"),
+            DocumentError::Library(error) => write!(f, "{error}"),
+            DocumentError::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DocumentError {}
+
+impl From<LibraryError> for DocumentError {
+    fn from(error: LibraryError) -> Self {
+        DocumentError::Library(error)
+    }
+}
+
+impl From<io::Error> for DocumentError {
+    fn from(error: io::Error) -> Self {
+        DocumentError::Io(error)
+    }
+}
+
 pub struct App {
     document: Document,
     view: ViewState,
@@ -721,6 +783,10 @@ pub struct App {
     pub show_header: bool,
     pub show_quit_confirmation: bool,
     load_failed: bool,
+    /// Documents popup (Ctrl+O), when open
+    pub picker: Option<Picker>,
+    /// The document numr started with, pinned first in the popup
+    start_path: Option<PathBuf>,
     config: Config,
 }
 
@@ -737,6 +803,7 @@ impl App {
         let debug_mode = config.preferences.debug_mode;
 
         let mut app = Self {
+            start_path: path.clone(),
             document: Document::new(path),
             config,
             keybinding_mode,
@@ -1256,6 +1323,367 @@ impl App {
     }
 }
 
+/// Document operations, independent of any UI; the documents popup uses them.
+impl App {
+    /// Open another document. With `UnsavedChanges::Refuse`, a modified document
+    /// stays open and `DocumentError::Unsaved` is returned: save it, or retry with
+    /// `UnsavedChanges::Discard`. On a load error the current document stays open.
+    pub fn open_document(
+        &mut self,
+        path: PathBuf,
+        unsaved: UnsavedChanges,
+    ) -> Result<(), DocumentError> {
+        if self.document.path() == Some(path.as_path()) {
+            return Ok(());
+        }
+        self.check_unsaved(unsaved)?;
+        self.document.open(path)?;
+        // The file that failed to load, if any, is no longer the open one.
+        self.load_failed = false;
+        self.view.move_to_first_line(&self.document, self.wrap_mode);
+        Ok(())
+    }
+
+    /// Create an empty document called `name` in `library` and open it.
+    /// Never overwrites an existing document.
+    pub fn create_document(
+        &mut self,
+        library: &Library,
+        name: &str,
+        unsaved: UnsavedChanges,
+    ) -> Result<PathBuf, DocumentError> {
+        self.check_unsaved(unsaved)?;
+        let path = library.write_new(name, b"")?;
+        self.open_document(path.clone(), UnsavedChanges::Discard)?;
+        Ok(path)
+    }
+
+    /// Save the open document as a new document called `name` in `library` and
+    /// keep editing it there; the previous file is left as it was last saved.
+    /// Never overwrites an existing document.
+    pub fn save_document_as(
+        &mut self,
+        library: &Library,
+        name: &str,
+    ) -> Result<PathBuf, DocumentError> {
+        let path = library.write_new(name, self.document.contents().as_bytes())?;
+        self.document.path = Some(path.clone());
+        self.document.dirty = false;
+        self.load_failed = false;
+        Ok(path)
+    }
+
+    /// Rename a document of `library`; the open document keeps being edited
+    /// under its new name. Never overwrites an existing document.
+    pub fn rename_document(
+        &mut self,
+        library: &Library,
+        path: &Path,
+        name: &str,
+    ) -> Result<PathBuf, DocumentError> {
+        let renamed = library.rename(path, name)?;
+        if self.document.path() == Some(path) {
+            self.document.path = Some(renamed.clone());
+        }
+        Ok(renamed)
+    }
+
+    /// Delete a document of `library`. The open document cannot be deleted:
+    /// open another one first.
+    pub fn delete_document(&mut self, library: &Library, path: &Path) -> Result<(), DocumentError> {
+        if self.document.path() == Some(path) {
+            return Err(DocumentError::Open);
+        }
+        library.delete(path)?;
+        Ok(())
+    }
+
+    fn check_unsaved(&self, unsaved: UnsavedChanges) -> Result<(), DocumentError> {
+        if unsaved == UnsavedChanges::Refuse && self.is_dirty() {
+            return Err(DocumentError::Unsaved);
+        }
+        Ok(())
+    }
+}
+
+/// The documents popup (Ctrl+O), built on the document operations above.
+impl App {
+    /// Name of the open document, shown in the footer when it is not the start one.
+    pub fn document_name(&self) -> Option<&str> {
+        let path = self.document.path()?;
+        if Some(path) == self.start_path.as_deref() {
+            return None;
+        }
+        path.file_stem().and_then(|stem| stem.to_str())
+    }
+
+    /// Open the documents popup listing the `docs` folder of the config directory.
+    pub fn open_picker(&mut self) {
+        match documents::docs_dir() {
+            Some(dir) => self.open_picker_in(Library::new(dir)),
+            None => self.set_status("No folder for documents"),
+        }
+    }
+
+    pub(crate) fn open_picker_in(&mut self, library: Library) {
+        self.picker = Some(Picker::new(library));
+        self.reload_picker();
+    }
+
+    fn reload_picker(&mut self) {
+        let Some(mut picker) = self.picker.take() else {
+            return;
+        };
+        picker.reload(self.start_path.as_deref());
+        let mut engine = Engine::new();
+        let _ = engine.load_rates_from_cache();
+        let options = self.document.display_options;
+        picker.totals = picker
+            .entries
+            .iter()
+            .map(|entry| {
+                fs::read_to_string(&entry.path)
+                    .map(|content| {
+                        engine
+                            .evaluate_document(&content)
+                            .totals
+                            .iter()
+                            .map(|value| value.format_with_options(options))
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        self.picker = Some(picker);
+    }
+
+    fn picker_message(&mut self, message: impl Into<String>) {
+        if let Some(picker) = &mut self.picker {
+            picker.message = Some(message.into());
+        }
+    }
+
+    fn set_picker_mode(&mut self, mode: PickerMode) {
+        if let Some(picker) = &mut self.picker {
+            picker.mode = mode;
+            picker.message = None;
+        }
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker = None;
+    }
+
+    /// Enter: open the selected document, create one named as the filter,
+    /// or confirm the current prompt.
+    pub fn picker_confirm(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        match picker.mode.clone() {
+            PickerMode::Browse => match picker.selected_entry() {
+                Some(entry) => self.run_pending(PendingAction::Open(entry.path.clone())),
+                None => self.picker_new(),
+            },
+            PickerMode::SaveAs => self.picker_save_as(),
+            PickerMode::Rename { from } => self.picker_rename(&from),
+            PickerMode::ConfirmDelete { path, name } => self.delete_now(&path, &name),
+            PickerMode::Unsaved { .. } => {}
+        }
+    }
+
+    /// Create an empty document named as the filter text and open it.
+    pub fn picker_new(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        let name = picker.query.clone();
+        self.run_pending(PendingAction::Create(name));
+    }
+
+    /// Open or create a document. With unsaved changes, save them when
+    /// `autosave_on_quit` is on; otherwise ask whether to save or discard.
+    fn run_pending(&mut self, action: PendingAction) {
+        if self.is_dirty() && self.autosave_on_quit() {
+            if let Err(error) = self.save() {
+                return self.picker_message(format!("Save failed: {error}"));
+            }
+        }
+        self.run_action(action, UnsavedChanges::Refuse);
+    }
+
+    fn run_action(&mut self, action: PendingAction, unsaved: UnsavedChanges) {
+        let Some(library) = self.picker.as_ref().map(|picker| picker.library.clone()) else {
+            return;
+        };
+        let result = match &action {
+            PendingAction::Open(path) => self.open_document(path.clone(), unsaved),
+            PendingAction::Create(name) => {
+                self.create_document(&library, name, unsaved).map(|_| ())
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.close_picker();
+                let name = self.document_name().unwrap_or("start document").to_string();
+                self.set_status(&format!("Opened {name}"));
+            }
+            Err(DocumentError::Unsaved) => {
+                self.set_picker_mode(PickerMode::Unsaved { then: action });
+            }
+            Err(error) => self.picker_message(format!("Failed: {error}")),
+        }
+    }
+
+    /// Answer to the unsaved-changes prompt: save or discard, then continue.
+    pub fn picker_resolve_unsaved(&mut self, save: bool) {
+        let Some(PickerMode::Unsaved { then }) = self.picker.as_ref().map(|p| p.mode.clone())
+        else {
+            return;
+        };
+        if save {
+            if let Err(error) = self.save() {
+                return self.picker_message(format!("Save failed: {error}"));
+            }
+        }
+        self.set_picker_mode(PickerMode::Browse);
+        self.run_action(then, UnsavedChanges::Discard);
+    }
+
+    /// Ctrl+S: ask for a name to save the open document under.
+    pub fn picker_start_save_as(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            picker.input = picker.query.clone();
+        }
+        self.set_picker_mode(PickerMode::SaveAs);
+    }
+
+    /// Ctrl+R: ask for the new name of the selected document.
+    pub fn picker_start_rename(&mut self) {
+        let Some(entry) = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.selected_entry().cloned())
+        else {
+            return;
+        };
+        if entry.is_start {
+            return self.picker_message("The start document cannot be renamed");
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.input = entry.name;
+        }
+        self.set_picker_mode(PickerMode::Rename { from: entry.path });
+    }
+
+    fn picker_save_as(&mut self) {
+        let Some(picker) = &self.picker else { return };
+        let (library, name) = (picker.library.clone(), picker.input.clone());
+        match self.save_document_as(&library, &name) {
+            Ok(_) => {
+                self.close_picker();
+                let name = self.document_name().unwrap_or_default().to_string();
+                self.set_status(&format!("Saved as {name}"));
+            }
+            Err(error) => self.picker_message(format!("Save failed: {error}")),
+        }
+    }
+
+    fn picker_rename(&mut self, from: &Path) {
+        let Some(picker) = &self.picker else { return };
+        let (library, name) = (picker.library.clone(), picker.input.clone());
+        match self.rename_document(&library, from, &name) {
+            Ok(path) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.query.clear();
+                }
+                self.set_picker_mode(PickerMode::Browse);
+                self.reload_picker();
+                let name = library.name_of(&path).unwrap_or_default();
+                self.picker_message(format!("Renamed to {name}"));
+            }
+            Err(error) => self.picker_message(format!("Rename failed: {error}")),
+        }
+    }
+
+    /// Ctrl+D: delete the selected document, after asking unless
+    /// `delete_without_confirmation` is set.
+    pub fn picker_delete(&mut self) {
+        let Some(entry) = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.selected_entry().cloned())
+        else {
+            return;
+        };
+        if entry.is_start {
+            return self.picker_message("The start document cannot be deleted");
+        }
+        if self.config.preferences.delete_without_confirmation {
+            self.delete_now(&entry.path, &entry.name);
+        } else {
+            self.set_picker_mode(PickerMode::ConfirmDelete {
+                path: entry.path,
+                name: entry.name,
+            });
+        }
+    }
+
+    fn delete_now(&mut self, path: &Path, name: &str) {
+        let Some(library) = self.picker.as_ref().map(|picker| picker.library.clone()) else {
+            return;
+        };
+        self.set_picker_mode(PickerMode::Browse);
+        if self.document.path() == Some(path) {
+            // Deleting the open document drops its changes: go back to the start document.
+            let Some(start) = self.start_path.clone() else {
+                return self.picker_message("Open another document first");
+            };
+            if let Err(error) = self.open_document(start, UnsavedChanges::Discard) {
+                return self.picker_message(format!("Delete failed: {error}"));
+            }
+        }
+        if let Err(error) = self.delete_document(&library, path) {
+            return self.picker_message(format!("Delete failed: {error}"));
+        }
+        self.reload_picker();
+        self.picker_message(format!("Deleted {name}"));
+    }
+
+    /// Esc: leave a prompt, or close the popup.
+    pub fn picker_cancel(&mut self) {
+        match &self.picker {
+            Some(picker) if picker.mode != PickerMode::Browse => {
+                self.set_picker_mode(PickerMode::Browse);
+            }
+            _ => self.close_picker(),
+        }
+    }
+
+    pub fn picker_type(&mut self, c: char) {
+        if let Some(picker) = &mut self.picker {
+            if picker.is_typing() {
+                picker.field_mut().push(c);
+                picker.message = None;
+                picker.selected = 0;
+            }
+        }
+    }
+
+    pub fn picker_backspace(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            if picker.is_typing() {
+                picker.field_mut().pop();
+                picker.message = None;
+                picker.clamp_selection();
+            }
+        }
+    }
+
+    pub fn picker_move(&mut self, delta: isize) {
+        if let Some(picker) = &mut self.picker {
+            picker.move_selection(delta);
+        }
+    }
+}
+
 impl Default for App {
     fn default() -> Self {
         Self {
@@ -1277,6 +1705,8 @@ impl Default for App {
             show_header: false,
             show_quit_confirmation: false,
             load_failed: false,
+            picker: None,
+            start_path: None,
             config: Config::default(),
         }
     }
@@ -1775,5 +2205,178 @@ mod tests {
 
         app.document.refresh_results();
         assert!(app.is_dirty());
+    }
+
+    #[test]
+    fn document_operations_protect_unsaved_changes_and_never_overwrite() {
+        let directory = temporary_directory("document-operations");
+        let library = Library::new(directory.join("docs"));
+        let start = directory.join("default.numr");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&start, "10 eur\n").unwrap();
+        let mut app = App::new(Some(start.clone()), Config::default());
+
+        // Unsaved changes block switching until saved or discarded.
+        app.insert_char('+');
+        assert!(matches!(
+            app.create_document(&library, "trip", UnsavedChanges::Refuse),
+            Err(DocumentError::Unsaved)
+        ));
+        assert!(!library.dir().join("trip.numr").exists());
+        assert_eq!(app.path(), Some(start.as_path()));
+
+        // Save as copies the edits to a new document and keeps editing it there.
+        let budget = app.save_document_as(&library, "budget").unwrap();
+        assert_eq!(fs::read_to_string(&budget).unwrap(), "+10 eur\n");
+        assert_eq!(fs::read_to_string(&start).unwrap(), "10 eur\n");
+        assert_eq!(app.path(), Some(budget.as_path()));
+        assert!(!app.is_dirty());
+        assert!(matches!(
+            app.save_document_as(&library, "budget"),
+            Err(DocumentError::Library(LibraryError::AlreadyExists(_)))
+        ));
+
+        // Create opens an empty document; discarding drops the edits.
+        app.insert_char('1');
+        let trip = app
+            .create_document(&library, "trip", UnsavedChanges::Discard)
+            .unwrap();
+        assert_eq!(app.path(), Some(trip.as_path()));
+        assert_eq!(app.lines(), [""]);
+        assert_eq!(fs::read_to_string(&budget).unwrap(), "+10 eur\n");
+
+        // Renaming the open document keeps editing it under the new name;
+        // renaming onto another document fails and changes nothing.
+        assert!(app.rename_document(&library, &trip, "budget").is_err());
+        let travel = app.rename_document(&library, &trip, "travel").unwrap();
+        assert_eq!(app.path(), Some(travel.as_path()));
+        app.insert_char('5');
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&travel).unwrap(), "5\n");
+
+        // The open document cannot be deleted; others can.
+        assert!(matches!(
+            app.delete_document(&library, &travel),
+            Err(DocumentError::Open)
+        ));
+        app.open_document(budget.clone(), UnsavedChanges::Refuse)
+            .unwrap();
+        assert_eq!(app.lines(), ["+10 eur"]);
+        assert_eq!((app.cursor_x(), app.cursor_y()), (0, 0));
+        app.delete_document(&library, &travel).unwrap();
+        assert!(!travel.exists());
+
+        // A document that cannot be read leaves the open one in place.
+        let unreadable = library.dir().join("broken.numr");
+        fs::create_dir_all(&unreadable).unwrap();
+        assert!(matches!(
+            app.open_document(unreadable, UnsavedChanges::Refuse),
+            Err(DocumentError::Io(_))
+        ));
+        assert_eq!(app.path(), Some(budget.as_path()));
+        assert_eq!(app.lines(), ["+10 eur"]);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn documents_popup_asks_before_deleting_and_before_dropping_changes() {
+        let directory = temporary_directory("documents-popup");
+        let library = Library::new(directory.join("docs"));
+        let start = directory.join("default.numr");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&start, "10 eur\n").unwrap();
+        let mut app = App::new(Some(start.clone()), Config::default());
+        let type_text = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                app.picker_type(c);
+            }
+        };
+
+        // Save as "budget": the edits move to docs/budget.numr.
+        app.insert_char('+');
+        app.open_picker_in(library.clone());
+        app.picker_start_save_as();
+        type_text(&mut app, "budget");
+        app.picker_confirm();
+        assert!(app.picker.is_none());
+        assert_eq!(app.document_name(), Some("budget"));
+        let budget = library.dir().join("budget.numr");
+        assert_eq!(fs::read_to_string(&budget).unwrap(), "+10 eur\n");
+        assert_eq!(fs::read_to_string(&start).unwrap(), "10 eur\n");
+
+        // With unsaved changes, opening another document asks first;
+        // Esc keeps everything, "d" discards and opens.
+        app.insert_char('1');
+        app.open_picker_in(library.clone());
+        assert!(app.picker.as_ref().unwrap().entries[0].is_start);
+        app.picker_confirm();
+        assert!(matches!(
+            app.picker.as_ref().unwrap().mode,
+            PickerMode::Unsaved { .. }
+        ));
+        app.picker_cancel();
+        assert_eq!(app.path(), Some(budget.as_path()));
+        assert!(app.is_dirty());
+        app.picker_confirm();
+        app.picker_resolve_unsaved(false);
+        assert_eq!(app.path(), Some(start.as_path()));
+        assert_eq!(fs::read_to_string(&budget).unwrap(), "+10 eur\n");
+
+        // "s" saves first. Enter on an unknown name creates a document.
+        app.insert_char('5');
+        app.open_picker_in(library.clone());
+        type_text(&mut app, "trip");
+        app.picker_confirm();
+        app.picker_resolve_unsaved(true);
+        assert_eq!(fs::read_to_string(&start).unwrap(), "510 eur\n");
+        assert_eq!(app.document_name(), Some("trip"));
+
+        // Rename the open document; renaming onto another name fails.
+        app.open_picker_in(library.clone());
+        type_text(&mut app, "trip");
+        app.picker_start_rename();
+        for _ in 0.."trip".len() {
+            app.picker_backspace();
+        }
+        type_text(&mut app, "budget");
+        app.picker_confirm();
+        assert!(app
+            .picker
+            .as_ref()
+            .unwrap()
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("exists"));
+        app.picker_backspace();
+        app.picker_confirm();
+        assert_eq!(app.document_name(), Some("budge"));
+
+        // Delete asks first: "n" keeps the document, confirming deletes it.
+        // The start document cannot be deleted; deleting the open one returns to it.
+        app.open_picker_in(library.clone());
+        app.picker_delete();
+        assert!(start.exists());
+        type_text(&mut app, "budge");
+        app.picker_delete();
+        assert!(matches!(
+            app.picker.as_ref().unwrap().mode,
+            PickerMode::ConfirmDelete { .. }
+        ));
+        app.picker_cancel();
+        assert!(library.dir().join("budge.numr").exists());
+        app.picker_delete();
+        app.picker_confirm();
+        assert!(!library.dir().join("budge.numr").exists());
+        assert_eq!(app.path(), Some(start.as_path()));
+
+        // delete_without_confirmation skips the question.
+        app.config.preferences.delete_without_confirmation = true;
+        app.open_picker_in(library.clone());
+        type_text(&mut app, "budget");
+        app.picker_delete();
+        assert!(!budget.exists());
+        fs::remove_dir_all(directory).unwrap();
     }
 }

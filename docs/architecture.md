@@ -95,6 +95,8 @@ The JSON-RPC parser/validator/dispatcher is independent of stdin/stdout, which k
 
 `numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui.
 
+Named documents are managed in two layers that know nothing about keys or popups. `documents::Library` lists, creates, renames, and deletes `*.numr` files in one folder; it never overwrites a document (new files are written privately and linked into place, renames link the new name before removing the old one) and leaves the folder unchanged when an operation fails. `App` builds the document operations on top (`open_document`, `create_document`, `save_document_as`, `rename_document`, `delete_document`): operations that replace the open document take `UnsavedChanges::Refuse` or `Discard`, a load error keeps the current document open, and the open document cannot be deleted.
+
 The main loop is event-driven. It redraws after input and state changes, or while the rate-loading indicator is animated; static status messages schedule one wakeup for expiry instead of running a frame loop. Document evaluation consumes the core `Engine::evaluate_document` / `DocumentResult` contract and refreshes a frontend-owned cached render state containing formatted results, errors, variable names, totals, and result widths, and the renderer limits widget work to visible content.
 
 Documents and configuration use same-directory atomic replacement after flushing and syncing the temporary file. Ratatui owns raw mode and the alternate screen through `DefaultTerminal`; a small RAII session adds and restores mouse capture, keyboard enhancement, and cursor visibility across normal exits and errors.

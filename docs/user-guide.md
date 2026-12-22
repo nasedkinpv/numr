@@ -38,6 +38,7 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
 | `Ctrl+n` | Clear document |
+| `Ctrl+o` | Documents: open, save as, rename, delete |
 | `F12` | Toggle debug |
 | `Shift+Tab` | Switch to Standard mode |
 | `q` | Quit |
@@ -79,10 +80,30 @@ Direct input without modal switching.
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
 | `Ctrl+n` | Clear document |
+| `Ctrl+o` | Documents: open, save as, rename, delete |
 | `Shift+Tab` | Switch to Vim mode |
 | `Ctrl+q` | Quit |
 
 Wrap mode places results on the final expression row, ignoring trailing comments. The footer groups currency and unit totals separately, using the current exchange rates.
+
+### Documents
+
+`Ctrl+o` opens the documents popup. It lists the start document (the one numr opened, marked `(start)`) and the named documents in the `docs/` folder of the config directory, newest first, each with its totals and age; `●` marks the open one. The footer shows the name of an open named document.
+
+| Key | Action |
+|-----|--------|
+| Type | Filter by name |
+| `Up` / `Down` | Select |
+| `Enter` | Open the selected document, or create one named as the filter |
+| `Ctrl+s` | Save the open document under a new name |
+| `Ctrl+r` | Rename the selected document |
+| `Ctrl+d` | Delete the selected document (asks `y`/`n` first) |
+| `Ctrl+n` | Create an empty document named as the filter |
+| `Esc` | Leave a prompt, or close the popup |
+
+Nothing is overwritten: save as, create, and rename refuse a name that is already taken, and a failed operation leaves the files as they were. Before another document replaces one with unsaved changes, the popup asks whether to save (`s`) or discard (`d`) them, or cancel (`Esc`); with `autosave_on_quit` enabled the changes are saved without asking. A document that cannot be read is not opened, and the current one stays open.
+
+The start document cannot be renamed or deleted from the popup; deleting the open named document drops its unsaved changes and returns to the start document. Set `[preferences] delete_without_confirmation = true` to delete without the question. Names cannot contain `/` or `\` or start with a dot.
 
 ## Configuration
 
@@ -105,6 +126,7 @@ show_line_numbers = false
 show_header = false
 # decimals = 4          # Optional display precision, 0–28 decimal places
 # autosave_on_quit = true  # Save on quit instead of asking (TUI only)
+# delete_without_confirmation = true  # Delete from the documents popup without asking (TUI only)
 
 [files]
 default_path = "~/Documents/calculations.numr"
