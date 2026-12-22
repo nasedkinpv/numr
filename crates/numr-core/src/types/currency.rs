@@ -342,6 +342,16 @@ pub static CURRENCIES: &[CurrencyDef] = &[
         is_crypto: true,
         coingecko_id: Some("the-open-network"),
     },
+    CurrencyDef {
+        currency: Currency::XNO,
+        symbol: "Ӿ",
+        code: "XNO",
+        aliases: &["Ӿ", "xno", "nano"],
+        symbol_after: false,
+        display_precision: CRYPTO_DISPLAY_PRECISION,
+        is_crypto: true,
+        coingecko_id: Some("nano"),
+    },
 ];
 
 /// ISO 4217 codes with live fiat rates and no built-in definition.
@@ -422,6 +432,7 @@ pub enum Currency {
     AVAX,
     MATIC,
     TON,
+    XNO,
     /// An ISO 4217 fiat currency without a built-in definition
     Iso(IsoFiat),
     /// A cryptocurrency configured on one engine (`Engine::register_crypto`)

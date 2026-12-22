@@ -160,7 +160,7 @@ See [example.numr](example.numr) for a complete, executable tour of arithmetic, 
 | Temperature | `K`/`Kelvin`, `C`/`Celsius`, `F`/`Fahrenheit` |
 | Data | `TB`, `GB`, `MB`, `KB`, `bytes` |
 | Fiat | `$`/`USD`, `€`/`EUR`, `£`/`GBP`, `¥`/`JPY`, `CHF`, `CNY`, `CAD`, `AUD`, `₹`/`INR`, `₩`/`KRW`, `₽`/`RUB`, `₪`/`ILS`, `zł`/`PLN`, `₴`/`UAH`, `₸`/`KZT` |
-| Crypto | `₿`/`BTC`, `Ξ`/`ETH`, `◎`/`SOL`, `₮`/`USDT`, `USDC`, `BNB`, `XRP`, `₳`/`ADA`, `Ð`/`DOGE`, `DOT`, `Ł`/`LTC`, `LINK`, `AVAX`, `MATIC`, `TON` |
+| Crypto | `₿`/`BTC`, `Ξ`/`ETH`, `◎`/`SOL`, `₮`/`USDT`, `USDC`, `BNB`, `XRP`, `₳`/`ADA`, `Ð`/`DOGE`, `DOT`, `Ł`/`LTC`, `LINK`, `AVAX`, `MATIC`, `TON`, `Ӿ`/`XNO` |
 
 Other ISO 4217 fiat codes work in uppercase once live rates are loaded (`500 THB in EUR`), and any CoinGecko coin can be added in the `[crypto]` config section; see [Currencies](docs/user-guide.md#currencies).
 
