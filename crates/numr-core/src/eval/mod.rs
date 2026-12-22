@@ -1,15 +1,18 @@
-//! Expression evaluation engine
+//! Expression evaluation: variables, conversions and the walk over the syntax tree.
+//! Operators live in `ops`, built-in functions in `functions`.
+
+mod functions;
+mod ops;
 
 use std::collections::HashMap;
 
-use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
-use rust_decimal::MathematicalOps;
 
 use crate::cache::RateCache;
 use crate::crypto::CryptoNames;
 use crate::error::EvalError;
-use crate::parser::{Ast, BinaryOp, Expr};
+use crate::parser::{Ast, Expr};
 use crate::types::{unit, Currency, NumberBase, Value};
 
 /// Evaluation context with variables and rates
@@ -79,564 +82,81 @@ impl Default for EvalContext {
 
 /// Evaluate an AST node
 pub fn evaluate(ast: &Ast, ctx: &mut EvalContext) -> Value {
-    match ast {
-        Ast::Empty => Value::Empty,
-        Ast::Assignment { name, expr } => {
-            let value = eval_expr(expr, ctx);
-            if !value.is_error() {
-                ctx.set_variable(name.clone(), value.clone());
-            }
-            value
-        }
+    let result = match ast {
+        Ast::Empty => Ok(Value::Empty),
+        Ast::Assignment { name, expr } => eval_expr(expr, ctx).inspect(|value| {
+            ctx.set_variable(name.clone(), value.clone());
+        }),
         Ast::Expression(expr) => eval_expr(expr, ctx),
-    }
+    };
+    result.unwrap_or_else(Value::Error)
 }
 
-fn eval_expr(expr: &Expr, ctx: &EvalContext) -> Value {
+/// The first error in evaluation order is the result of the whole expression.
+fn eval_expr(expr: &Expr, ctx: &EvalContext) -> Result<Value, EvalError> {
     match expr {
-        Expr::Number(n) => Value::Number(*n),
-        Expr::Percentage(p) => Value::Percentage(*p),
-        Expr::Currency { amount, currency } => Value::currency(*amount, *currency),
-        Expr::WithCompoundUnit { amount, unit } => Value::with_compound_unit(*amount, unit.clone()),
+        Expr::Number(n) => Ok(Value::Number(*n)),
+        Expr::Percentage(p) => Ok(Value::Percentage(*p)),
+        Expr::Currency { amount, currency } => Ok(Value::currency(*amount, *currency)),
+        Expr::WithCompoundUnit { amount, unit } => {
+            Ok(Value::with_compound_unit(*amount, unit.clone()))
+        }
 
-        Expr::Variable(name) => ctx
-            .get_variable(name)
-            .cloned()
-            .or_else(|| math_constant(name))
-            // An uppercase ISO code that is not a variable or constant: `500 THB`
-            // parses as 500 × THB, and THB stands for one unit of the currency.
-            // The same goes for a cryptocurrency configured on this engine.
-            .or_else(|| {
-                ctx.currency_identifier(name)
-                    .map(|c| Value::currency(Decimal::ONE, c))
-            })
-            .unwrap_or_else(|| Value::Error(EvalError::UnknownVariable(name.clone()))),
+        Expr::Variable(name) => eval_variable(name, ctx),
 
         Expr::BinaryOp { op, left, right } => {
-            let lval = eval_expr(left, ctx);
-            let rval = eval_expr(right, ctx);
-            eval_binary_op(*op, lval, rval, ctx)
+            let left = eval_expr(left, ctx)?;
+            let right = eval_expr(right, ctx)?;
+            ops::eval_binary_op(*op, &left, &right, ctx)
         }
 
         Expr::PercentageOf { percentage, value } => {
-            let val = eval_expr(value, ctx);
-            match val {
-                Value::Number(n) => checked_mul(n, *percentage, "calculating a percentage")
-                    .map(Value::Number)
-                    .unwrap_or_else(error_value),
-                Value::Currency { amount, currency } => {
-                    checked_mul(amount, *percentage, "calculating a percentage")
-                        .map(|amount| Value::currency(amount, currency))
-                        .unwrap_or_else(error_value)
-                }
-                Value::WithCompoundUnit { amount, unit } => {
-                    checked_mul(amount, *percentage, "calculating a percentage")
-                        .map(|amount| Value::with_compound_unit(amount, unit))
-                        .unwrap_or_else(error_value)
-                }
-                _ => Value::error("Cannot calculate percentage of this value"),
-            }
+            let value = eval_expr(value, ctx)?;
+            let amount = match value {
+                Value::Number(amount)
+                | Value::Currency { amount, .. }
+                | Value::WithCompoundUnit { amount, .. } => amount,
+                _ => return Err("Cannot calculate percentage of this value".into()),
+            };
+            checked(amount.checked_mul(*percentage), "calculating a percentage")
+                .map(|amount| value.with_scaled_amount(amount))
         }
 
         Expr::Conversion { value, target_unit } => {
-            let val = eval_expr(value, ctx);
-            eval_conversion(val, target_unit, ctx)
+            eval_conversion(eval_expr(value, ctx)?, target_unit, ctx)
         }
 
         Expr::FunctionCall { name, args } => {
-            let evaluated_args: Vec<Value> = args.iter().map(|a| eval_expr(a, ctx)).collect();
-            eval_function(name, &evaluated_args)
+            let args = args
+                .iter()
+                .map(|arg| eval_expr(arg, ctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            functions::eval_function(name, &args)
         }
     }
 }
 
-fn error_value(error: EvalError) -> Value {
-    Value::Error(error)
+/// The result of a checked operation, or an overflow error naming the operation.
+fn checked<T>(result: Option<T>, operation: &'static str) -> Result<T, EvalError> {
+    result.ok_or(EvalError::Overflow { operation })
 }
 
-fn checked_mul(
-    left: Decimal,
-    right: Decimal,
-    operation: &'static str,
-) -> Result<Decimal, EvalError> {
-    left.checked_mul(right)
-        .ok_or(EvalError::Overflow { operation })
-}
-
-fn eval_binary_op(op: BinaryOp, left: Value, right: Value, ctx: &EvalContext) -> Value {
-    // Handle percentage operations (e.g., 100 + 20% = 120)
-    if let Some(result) = try_percentage_op(op, &left, &right) {
-        return result;
+fn eval_variable(name: &str, ctx: &EvalContext) -> Result<Value, EvalError> {
+    if let Some(value) = ctx.get_variable(name) {
+        return match value {
+            Value::Error(error) => Err(error.clone()),
+            value => Ok(value.clone()),
+        };
     }
-
-    // Handle special multiplication cases (unit × currency, etc.)
-    if op == BinaryOp::Multiply {
-        if let Some(result) = try_multiply_mixed(&left, &right) {
-            return result;
-        }
-    }
-
-    // Handle compound unit operations (multiply, divide, add, subtract)
-    // e.g., 5m * 10m = 50 m², 100km / 2h = 50 km/h, 12 m² + 15 m² = 27 m²
-    if let Some(result) = try_unit_compound_op(op, &left, &right) {
-        return result;
-    }
-
-    // Coerce operands to compatible types
-    let (l_val, r_val, result_type) = match coerce_operands(&left, &right, op, ctx) {
-        Ok(vals) => vals,
-        Err(e) => return error_value(e),
-    };
-
-    // Perform the arithmetic operation
-    let result = match apply_op(op, l_val, r_val) {
-        Ok(r) => r,
-        Err(e) => return error_value(e),
-    };
-
-    // Wrap result in appropriate type
-    match result_type {
-        ResultType::Currency(c) => Value::currency(result, c),
-        ResultType::Percentage => Value::Percentage(result),
-        ResultType::Number => Value::Number(result),
-    }
-}
-
-/// Try to handle percentage operations (e.g., 100 + 20% = 120)
-fn try_percentage_op(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
-    let Value::Percentage(p) = right else {
-        return None;
-    };
-    if matches!(left, Value::Percentage(_)) {
-        return None; // let coerce_operands handle Percentage ± Percentage
-    }
-    let base = left.as_decimal()?;
-
-    let amount = match op {
-        BinaryOp::Add => base
-            .checked_mul(*p)
-            .and_then(|delta| base.checked_add(delta)),
-        BinaryOp::Subtract => base
-            .checked_mul(*p)
-            .and_then(|delta| base.checked_sub(delta)),
-        BinaryOp::Multiply => base.checked_mul(*p),
-        BinaryOp::Divide if p.is_zero() => return Some(error_value(EvalError::DivisionByZero)),
-        BinaryOp::Divide => base.checked_div(*p),
-        BinaryOp::Power => base.checked_powd(*p),
-        BinaryOp::Conversion => return None,
-    };
-    Some(
-        amount
-            .map(|amount| left.with_scaled_amount(amount))
-            .unwrap_or_else(|| {
-                error_value(EvalError::Overflow {
-                    operation: "applying a percentage",
-                })
-            }),
-    )
-}
-
-/// Try to handle mixed-type multiplication (unit × currency, currency × number)
-fn try_multiply_mixed(left: &Value, right: &Value) -> Option<Value> {
-    match (left, right) {
-        // unit × currency → currency (e.g., 45h * $85 = $3825)
-        // unit × currency → currency
-        (
-            Value::WithCompoundUnit { amount: l, .. },
-            Value::Currency {
-                amount: r,
-                currency,
-            },
-        )
-        | (
-            Value::Currency {
-                amount: l,
-                currency,
-            },
-            Value::WithCompoundUnit { amount: r, .. },
-        ) => Some(
-            checked_mul(*l, *r, "multiplying a unit and currency")
-                .map(|amount| Value::currency(amount, *currency))
-                .unwrap_or_else(error_value),
-        ),
-        // currency × number → currency
-        (Value::Currency { amount, currency }, Value::Number(n))
-        | (Value::Currency { amount, currency }, Value::BaseNumber { amount: n, .. })
-        | (Value::Number(n), Value::Currency { amount, currency })
-        | (Value::BaseNumber { amount: n, .. }, Value::Currency { amount, currency }) => Some(
-            checked_mul(*amount, *n, "multiplying currency")
-                .map(|amount| Value::currency(amount, *currency))
-                .unwrap_or_else(error_value),
-        ),
-        _ => None,
-    }
-}
-
-/// Try to handle unit operations to create/manipulate compound units
-/// e.g., 5m * 10m = 50 m², 100km / 2h = 50 km/h, 12 m² + 15 m² = 27 m²
-fn try_unit_compound_op(op: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
-    // Extract the canonical unit representation.
-    let (l_amount, l_unit) = match left {
-        Value::WithCompoundUnit { amount, unit } => (*amount, unit.clone()),
-        Value::Number(n) | Value::BaseNumber { amount: n, .. } => {
-            // Number × Unit → preserve unit
-            if let Value::WithCompoundUnit { amount, unit } = right {
-                return match op {
-                    BinaryOp::Multiply => Some(
-                        checked_mul(*n, *amount, "multiplying a unit")
-                            .map(|amount| Value::with_compound_unit(amount, unit.clone()))
-                            .unwrap_or_else(error_value),
-                    ),
-                    _ => None,
-                };
-            }
-            return None;
-        }
-        _ => return None,
-    };
-
-    let (r_amount, r_unit) = match right {
-        Value::WithCompoundUnit { amount, unit } => (*amount, unit.clone()),
-        Value::Number(n) | Value::BaseNumber { amount: n, .. } => {
-            // Unit × Number → preserve unit
-            return match op {
-                BinaryOp::Multiply => Some(
-                    checked_mul(l_amount, *n, "multiplying a unit")
-                        .map(|amount| Value::with_compound_unit(amount, l_unit))
-                        .unwrap_or_else(error_value),
-                ),
-                BinaryOp::Divide if n.is_zero() => Some(error_value(EvalError::DivisionByZero)),
-                BinaryOp::Divide => Some(
-                    l_amount
-                        .checked_div(*n)
-                        .map(|amount| Value::with_compound_unit(amount, l_unit))
-                        .unwrap_or_else(|| {
-                            error_value(EvalError::Overflow {
-                                operation: "dividing a unit",
-                            })
-                        }),
-                ),
-                BinaryOp::Power => Some(Value::error("Power not supported for unit values")),
-                _ => None,
-            };
-        }
-        _ => return None,
-    };
-
-    match op {
-        BinaryOp::Add | BinaryOp::Subtract => {
-            // Can only add/subtract compound units with same dimensions
-            if l_unit.dimensions != r_unit.dimensions {
-                return Some(Value::error(format!(
-                    "Cannot {} {} and {} (incompatible dimensions)",
-                    if op == BinaryOp::Add {
-                        "add"
-                    } else {
-                        "subtract"
-                    },
-                    l_unit.symbol,
-                    r_unit.symbol
-                )));
-            }
-            // Convert right to left's unit scale
-            let r_converted = if l_unit.symbol == r_unit.symbol {
-                r_amount
-            } else {
-                // Convert through SI base
-                match r_unit.try_convert_to(r_amount, &l_unit) {
-                    Ok(Some(converted)) => converted,
-                    Ok(None) => return Some(Value::error("Incompatible unit scales")),
-                    Err(error) => return Some(error_value(error)),
-                }
-            };
-            let result_amount = match op {
-                BinaryOp::Add => l_amount.checked_add(r_converted),
-                BinaryOp::Subtract => l_amount.checked_sub(r_converted),
-                _ => unreachable!(),
-            };
-            Some(
-                result_amount
-                    .map(|amount| Value::with_compound_unit(amount, l_unit))
-                    .unwrap_or_else(|| {
-                        error_value(EvalError::Overflow {
-                            operation: "adding unit values",
-                        })
-                    }),
-            )
-        }
-        BinaryOp::Multiply => {
-            let result_amount = checked_mul(l_amount, r_amount, "multiplying unit values");
-            let result_unit = l_unit.try_multiply(&r_unit);
-            Some(match (result_amount, result_unit) {
-                (Ok(amount), Ok(unit)) => Value::with_compound_unit(amount, unit),
-                (Err(error), _) | (_, Err(error)) => error_value(error),
-            })
-        }
-        BinaryOp::Divide => {
-            if r_amount.is_zero() {
-                return Some(error_value(EvalError::DivisionByZero));
-            }
-            let result_unit = match l_unit.try_divide(&r_unit) {
-                Ok(unit) => unit,
-                Err(error) => return Some(error_value(error)),
-            };
-            // If the result is dimensionless, return a plain number
-            if result_unit.dimensions.is_dimensionless() {
-                let result = l_unit.checked_to_si(l_amount).and_then(|left| {
-                    r_unit
-                        .checked_to_si(r_amount)
-                        .and_then(|right| left.checked_div(right))
-                });
-                Some(result.map(Value::Number).unwrap_or_else(|| {
-                    error_value(EvalError::Overflow {
-                        operation: "dividing unit values",
-                    })
-                }))
-            } else {
-                Some(
-                    l_amount
-                        .checked_div(r_amount)
-                        .map(|amount| Value::with_compound_unit(amount, result_unit))
-                        .unwrap_or_else(|| {
-                            error_value(EvalError::Overflow {
-                                operation: "dividing unit values",
-                            })
-                        }),
-                )
-            }
-        }
-        BinaryOp::Power => Some(Value::error("Power not supported for unit values")),
-        BinaryOp::Conversion => None,
-    }
-}
-
-/// Result type for binary operations
-enum ResultType {
-    Currency(Currency),
-    Number,
-    Percentage,
-}
-
-/// Coerce operands to compatible decimal values, returning result type
-fn coerce_operands(
-    left: &Value,
-    right: &Value,
-    op: BinaryOp,
-    ctx: &EvalContext,
-) -> Result<(Decimal, Decimal, ResultType), EvalError> {
-    match (left, right) {
-        // Same currency
-        (
-            Value::Currency {
-                amount: l,
-                currency: lc,
-            },
-            Value::Currency {
-                amount: r,
-                currency: rc,
-            },
-        ) => {
-            if op == BinaryOp::Multiply {
-                return Err(EvalError::InvalidOperands(
-                    "cannot multiply currency by currency".to_string(),
-                ));
-            }
-            let right = if lc == rc {
-                *r
-            } else if let Some(rate) = ctx.rate_cache.try_get_rate(*rc, *lc)? {
-                r.checked_mul(rate).ok_or(EvalError::Overflow {
-                    operation: "converting currency",
-                })?
-            } else {
-                return Err(EvalError::InvalidOperands(format!(
-                    "no exchange rate for {rc} to {lc}"
-                )));
-            };
-            let result_type = if op == BinaryOp::Divide {
-                ResultType::Number
-            } else {
-                ResultType::Currency(*lc)
-            };
-            Ok((*l, right, result_type))
-        }
-
-        // Number + Currency: propagate currency
-        (
-            Value::Currency {
-                amount: l,
-                currency,
-            },
-            Value::Number(r),
-        ) => {
-            if matches!(
-                op,
-                BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide
-            ) {
-                Ok((*l, *r, ResultType::Currency(*currency)))
-            } else {
-                Err(EvalError::InvalidOperands(
-                    "invalid currency operation".to_string(),
-                ))
-            }
-        }
-        (
-            Value::Currency {
-                amount: l,
-                currency,
-            },
-            Value::BaseNumber { amount: r, .. },
-        ) => {
-            if matches!(
-                op,
-                BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide
-            ) {
-                Ok((*l, *r, ResultType::Currency(*currency)))
-            } else {
-                Err(EvalError::InvalidOperands(
-                    "invalid currency operation".to_string(),
-                ))
-            }
-        }
-        (
-            Value::Number(left) | Value::BaseNumber { amount: left, .. },
-            Value::Currency {
-                amount: right,
-                currency,
-            },
-        ) => {
-            let result_type = if op == BinaryOp::Divide {
-                ResultType::Number
-            } else {
-                ResultType::Currency(*currency)
-            };
-            Ok((*left, *right, result_type))
-        }
-
-        (Value::WithCompoundUnit { .. }, Value::Currency { .. })
-        | (Value::Currency { .. }, Value::WithCompoundUnit { .. }) => {
-            Err(EvalError::InvalidOperands("invalid operands".to_string()))
-        }
-
-        // Percentage + Percentage: preserve percentage type
-        (Value::Percentage(l), Value::Percentage(r)) => Ok((*l, *r, ResultType::Percentage)),
-
-        // Plain numbers
-        _ => match (left.as_decimal(), right.as_decimal()) {
-            (Some(l), Some(r)) => Ok((l, r, ResultType::Number)),
-            _ => Err(EvalError::InvalidOperands("invalid operands".to_string())),
-        },
-    }
-}
-
-/// Apply arithmetic operation
-fn apply_op(op: BinaryOp, l: Decimal, r: Decimal) -> Result<Decimal, EvalError> {
-    match op {
-        BinaryOp::Add => l.checked_add(r).ok_or(EvalError::Overflow {
-            operation: "adding values",
-        }),
-        BinaryOp::Subtract => l.checked_sub(r).ok_or(EvalError::Overflow {
-            operation: "subtracting values",
-        }),
-        BinaryOp::Multiply => l.checked_mul(r).ok_or(EvalError::Overflow {
-            operation: "multiplying values",
-        }),
-        BinaryOp::Divide if r.is_zero() => Err(EvalError::DivisionByZero),
-        BinaryOp::Divide => l.checked_div(r).ok_or(EvalError::Overflow {
-            operation: "dividing values",
-        }),
-        BinaryOp::Power if l.is_sign_negative() && r.fract() != Decimal::ZERO => {
-            Err(EvalError::InvalidOperands(
-                "cannot raise negative number to a fractional power".to_string(),
-            ))
-        }
-        BinaryOp::Power => l.checked_powd(r).ok_or(EvalError::Overflow {
-            operation: "raising a value to a power",
-        }),
-        BinaryOp::Conversion => Err(EvalError::InvalidOperands(
-            "conversion is not an arithmetic operation".to_string(),
-        )),
-    }
-}
-
-fn convert_currency(
-    amount: Decimal,
-    currency: Currency,
-    target_currency: Currency,
-    ctx: &EvalContext,
-) -> Value {
-    if currency == target_currency {
-        return Value::currency(amount, target_currency);
-    }
-    match ctx.rate_cache.try_get_rate(currency, target_currency) {
-        Ok(Some(rate)) => amount
-            .checked_mul(rate)
-            .map(|amount| Value::currency(amount, target_currency))
-            .unwrap_or_else(|| {
-                error_value(EvalError::Overflow {
-                    operation: "converting currency",
-                })
-            }),
-        Err(error) => error_value(error),
-        Ok(None) => Value::error(format!(
-            "No exchange rate for {currency} to {target_currency}"
-        )),
-    }
-}
-
-fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Value {
-    if let Some(base) = NumberBase::parse(target) {
-        return eval_number_base_conversion(value, base);
-    }
-
-    if let Some(target_currency) = ctx.conversion_target(target) {
-        if let Value::Currency { amount, currency } = value {
-            return convert_currency(amount, currency, target_currency, ctx);
-        }
-    }
-
-    // Try as unit (simple or compound)
-    if let Some(target_compound) = unit::parse_unit(target) {
-        match value {
-            Value::WithCompoundUnit {
-                amount,
-                unit: from_unit,
-            } => {
-                match unit::try_convert(amount, &from_unit, &target_compound) {
-                    Ok(Some(converted)) => {
-                        return Value::with_compound_unit(converted, target_compound)
-                    }
-                    Err(error) => return error_value(error),
-                    Ok(None) => {}
-                }
-                return Value::error(format!(
-                    "Cannot convert {} to {}",
-                    from_unit.symbol, target_compound.symbol
-                ));
-            }
-            // Plain number → attach unit (e.g., "18.39 in months" → "18.39 months")
-            Value::Number(n) => return Value::with_compound_unit(n, target_compound),
-            // Currency ratio → attach unit (e.g., "usd/usd in months" → dimensionless with unit)
-            Value::Currency { amount, .. } => {
-                return Value::with_compound_unit(amount, target_compound)
-            }
-            _ => {}
-        }
-    }
-
-    Value::Error(EvalError::UnknownTarget(target.to_string()))
-}
-
-fn eval_number_base_conversion(value: Value, base: NumberBase) -> Value {
-    let amount = match value {
-        Value::Number(n) | Value::BaseNumber { amount: n, .. } => n,
-        _ => return Value::error("Base conversion requires a plain integer number"),
-    };
-
-    if !amount.fract().is_zero() {
-        return Value::error("Base conversion requires an integer");
-    }
-
-    Value::with_base(amount, base)
+    math_constant(name)
+        // An uppercase ISO code that is not a variable or constant: `500 THB`
+        // parses as 500 × THB, and THB stands for one unit of the currency.
+        // The same goes for a cryptocurrency configured on this engine.
+        .or_else(|| {
+            ctx.currency_identifier(name)
+                .map(|currency| Value::currency(Decimal::ONE, currency))
+        })
+        .ok_or_else(|| EvalError::UnknownVariable(name.to_string()))
 }
 
 fn math_constant(name: &str) -> Option<Value> {
@@ -649,264 +169,74 @@ fn math_constant(name: &str) -> Option<Value> {
     Decimal::from_f64(value).map(Value::Number)
 }
 
-fn decimal_from_f64(value: f64, name: &str) -> Value {
-    Decimal::from_f64(value)
-        .map(Value::Number)
-        .unwrap_or_else(|| Value::error(format!("{name} failed")))
-}
-
-fn require_number(name: &str, args: &[Value], f: impl Fn(Decimal) -> Value) -> Value {
-    if args.len() != 1 {
-        return Value::error(format!("{name} requires exactly one argument"));
+fn convert_currency(
+    amount: Decimal,
+    currency: Currency,
+    target: Currency,
+    ctx: &EvalContext,
+) -> Result<Value, EvalError> {
+    if currency == target {
+        return Ok(Value::currency(amount, target));
     }
-    args[0]
-        .as_decimal()
-        .map(f)
-        .unwrap_or_else(|| Value::error(format!("{name} requires a number")))
+    let rate = ctx
+        .rate_cache
+        .try_get_rate(currency, target)?
+        .ok_or_else(|| {
+            EvalError::Message(format!("No exchange rate for {currency} to {target}"))
+        })?;
+    checked(amount.checked_mul(rate), "converting currency")
+        .map(|amount| Value::currency(amount, target))
 }
 
+fn eval_conversion(value: Value, target: &str, ctx: &EvalContext) -> Result<Value, EvalError> {
+    if let Some(base) = NumberBase::parse(target) {
+        return eval_number_base_conversion(&value, base);
+    }
+
+    if let Some(target_currency) = ctx.conversion_target(target) {
+        if let Value::Currency { amount, currency } = value {
+            return convert_currency(amount, currency, target_currency, ctx);
+        }
+    }
+
+    // Try as unit (simple or compound)
+    if let Some(target_unit) = unit::parse_unit(target) {
+        match value {
+            Value::WithCompoundUnit { amount, unit } => {
+                let converted =
+                    unit::try_convert(amount, &unit, &target_unit)?.ok_or_else(|| {
+                        EvalError::Message(format!(
+                            "Cannot convert {} to {}",
+                            unit.symbol, target_unit.symbol
+                        ))
+                    })?;
+                return Ok(Value::with_compound_unit(converted, target_unit));
+            }
+            // Plain number → attach unit (e.g., "18.39 in months" → "18.39 months")
+            // Currency ratio → attach unit (e.g., "usd/usd in months")
+            Value::Number(amount) | Value::Currency { amount, .. } => {
+                return Ok(Value::with_compound_unit(amount, target_unit))
+            }
+            _ => {}
+        }
+    }
+
+    Err(EvalError::UnknownTarget(target.to_string()))
+}
+
+fn eval_number_base_conversion(value: &Value, base: NumberBase) -> Result<Value, EvalError> {
+    let amount = plain_decimal(value).ok_or("Base conversion requires a plain integer number")?;
+    if !amount.fract().is_zero() {
+        return Err("Base conversion requires an integer".into());
+    }
+    Ok(Value::with_base(amount, base))
+}
+
+/// The amount of a value without a currency, unit or percent sign.
 fn plain_decimal(value: &Value) -> Option<Decimal> {
     match value {
         Value::Number(value) | Value::BaseNumber { amount: value, .. } => Some(*value),
         _ => None,
-    }
-}
-
-fn angle_in_radians(value: &Value) -> Result<f64, EvalError> {
-    match value {
-        Value::Number(value) | Value::BaseNumber { amount: value, .. } => value
-            .to_f64()
-            .ok_or_else(|| EvalError::InvalidArgument("angle requires a number".to_string())),
-        Value::WithCompoundUnit {
-            amount,
-            unit: angle_unit,
-        } if angle_unit.dimensions == unit::Dimensions::angle(1) => angle_unit
-            .checked_to_si(*amount)
-            .and_then(|value| value.to_f64())
-            .ok_or(EvalError::Overflow {
-                operation: "converting an angle to radians",
-            }),
-        _ => Err(EvalError::InvalidArgument(
-            "trigonometric functions require a number or angle".to_string(),
-        )),
-    }
-}
-
-fn eval_function(name: &str, args: &[Value]) -> Value {
-    let require_f64 = |f: fn(f64) -> f64| -> Value {
-        require_number(name, args, |n| match n.to_f64() {
-            Some(v) => decimal_from_f64(f(v), name),
-            None => Value::error(format!("{name} requires a number")),
-        })
-    };
-    let require_plain_f64 = |f: fn(f64) -> f64| -> Value {
-        if args.len() != 1 {
-            return Value::error(format!("{name} requires exactly one argument"));
-        }
-        plain_decimal(&args[0])
-            .and_then(|value| value.to_f64())
-            .map(|value| decimal_from_f64(f(value), name))
-            .unwrap_or_else(|| Value::error(format!("{name} requires a plain number")))
-    };
-    let require_angle = |f: fn(f64) -> f64| -> Value {
-        if args.len() != 1 {
-            return Value::error(format!("{name} requires exactly one argument"));
-        }
-        angle_in_radians(&args[0])
-            .map(|value| decimal_from_f64(f(value), name))
-            .unwrap_or_else(error_value)
-    };
-
-    // Check for error values in args before processing aggregates
-    if let Some(err) = args.iter().find(|v| v.is_error()) {
-        return err.clone();
-    }
-
-    // Helper to get all numeric values.
-    // NOTE: as_decimal() strips Currency/Unit types. Aggregates like sum($100, $200)
-    // return a plain number, not a currency. Supporting typed aggregates would require
-    // checking all args share the same type and preserving it in the result.
-    let numbers = || args.iter().filter_map(|v| v.as_decimal());
-
-    let checked_sum = |values: &[Decimal]| -> Result<Decimal, EvalError> {
-        values.iter().try_fold(Decimal::ZERO, |sum, value| {
-            sum.checked_add(*value).ok_or(EvalError::Overflow {
-                operation: "summing values",
-            })
-        })
-    };
-
-    match name.to_lowercase().as_str() {
-        // Aggregate functions
-        "sum" | "total" => {
-            let vals: Vec<_> = numbers().collect();
-            if vals.is_empty() {
-                Value::error(format!("{name} requires at least one value"))
-            } else {
-                checked_sum(&vals)
-                    .map(Value::Number)
-                    .unwrap_or_else(error_value)
-            }
-        }
-
-        "avg" | "average" => {
-            let vals: Vec<_> = numbers().collect();
-            if vals.is_empty() {
-                Value::error(format!("{name} requires at least one value"))
-            } else {
-                checked_sum(&vals)
-                    .and_then(|sum| {
-                        sum.checked_div(Decimal::from(vals.len()))
-                            .ok_or(EvalError::Overflow {
-                                operation: "averaging values",
-                            })
-                    })
-                    .map(Value::Number)
-                    .unwrap_or_else(error_value)
-            }
-        }
-
-        "min" => numbers()
-            .min()
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::error("No values for min")),
-
-        "max" => numbers()
-            .max()
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::error("No values for max")),
-
-        "median" => {
-            let mut vals: Vec<_> = args.iter().filter_map(plain_decimal).collect();
-            if vals.is_empty() {
-                return Value::error("median requires at least one value");
-            }
-            if vals.len() != args.len() {
-                return Value::error("median requires numbers");
-            }
-            vals.sort_unstable();
-            let middle = vals.len() / 2;
-            if vals.len() % 2 == 1 {
-                Value::Number(vals[middle])
-            } else {
-                vals[middle - 1]
-                    .checked_add(vals[middle])
-                    .and_then(|sum| sum.checked_div(Decimal::TWO))
-                    .map(Value::Number)
-                    .unwrap_or_else(|| {
-                        error_value(EvalError::Overflow {
-                            operation: "calculating a median",
-                        })
-                    })
-            }
-        }
-
-        "clamp" => {
-            if args.len() != 3 {
-                return Value::error("clamp requires exactly three arguments");
-            }
-            match (
-                plain_decimal(&args[0]),
-                plain_decimal(&args[1]),
-                plain_decimal(&args[2]),
-            ) {
-                (Some(value), Some(min), Some(max)) if min <= max => {
-                    Value::Number(value.clamp(min, max))
-                }
-                (Some(_), Some(_), Some(_)) => Value::error("clamp minimum cannot exceed maximum"),
-                _ => Value::error("clamp requires numbers"),
-            }
-        }
-
-        // Single-value math functions
-        "abs" => require_number(name, args, |n| Value::Number(n.abs())),
-        "round" => match args {
-            [_] => require_number(name, args, |n| Value::Number(n.round())),
-            [value, places] => {
-                let Some(places) = plain_decimal(places)
-                    .filter(|places| places.fract().is_zero())
-                    .and_then(|places| places.to_u32())
-                    .filter(|places| *places <= crate::DecimalPlaces::MAX)
-                else {
-                    return Value::error("round precision must be an integer between 0 and 28");
-                };
-                match value.as_decimal() {
-                    Some(value) => Value::Number(value.round_dp(places)),
-                    None => Value::error("round requires a number"),
-                }
-            }
-            _ => Value::error("round requires one or two arguments"),
-        },
-        "floor" => require_number(name, args, |n| Value::Number(n.floor())),
-        "ceil" => require_number(name, args, |n| Value::Number(n.ceil())),
-        "sin" => require_angle(f64::sin),
-        "cos" => require_angle(f64::cos),
-        "tan" => require_angle(f64::tan),
-        "rad" | "radians" => require_plain_f64(f64::to_radians),
-        "deg" | "degrees" => require_plain_f64(f64::to_degrees),
-        "sinh" => require_f64(f64::sinh),
-        "cosh" => require_f64(f64::cosh),
-        "tanh" => require_f64(f64::tanh),
-        "exp" => require_f64(f64::exp),
-        "ln" => require_f64(f64::ln),
-        "log" => require_f64(f64::log10),
-
-        "sqrt" => require_number(name, args, |n| {
-            if n.is_sign_negative() {
-                Value::error("Cannot take sqrt of negative number")
-            } else {
-                match n.sqrt() {
-                    Some(v) => Value::Number(v),
-                    None => Value::error(format!("sqrt({n}) failed")),
-                }
-            }
-        }),
-
-        "factorial" => require_number(name, args, |n| {
-            let Some(n) = n.to_u64().filter(|_| n.fract().is_zero()) else {
-                return Value::error("factorial requires a non-negative integer");
-            };
-            (1..=n)
-                .try_fold(Decimal::ONE, |product, value| {
-                    product
-                        .checked_mul(Decimal::from(value))
-                        .ok_or(EvalError::Overflow {
-                            operation: "calculating factorial",
-                        })
-                })
-                .map(Value::Number)
-                .unwrap_or_else(error_value)
-        }),
-
-        "mod" => {
-            if args.len() != 2 {
-                return Value::error("mod requires exactly two arguments");
-            }
-            match (args[0].as_decimal(), args[1].as_decimal()) {
-                (Some(_), Some(r)) if r.is_zero() => Value::Error(EvalError::DivisionByZero),
-                (Some(l), Some(r)) => l.checked_rem(r).map(Value::Number).unwrap_or_else(|| {
-                    error_value(EvalError::Overflow {
-                        operation: "calculating a remainder",
-                    })
-                }),
-                _ => Value::error("mod requires numbers"),
-            }
-        }
-
-        "log_y" => {
-            if args.len() != 2 {
-                return Value::error("log_y requires exactly two arguments");
-            }
-            match (args[0].as_decimal(), args[1].as_decimal()) {
-                (Some(base), Some(value)) => match (base.to_f64(), value.to_f64()) {
-                    (Some(base), Some(value)) => decimal_from_f64(value.log(base), name),
-                    _ => Value::error("log_y requires numbers"),
-                },
-                _ => Value::error("log_y requires numbers"),
-            }
-        }
-
-        _ => Value::Error(EvalError::UnknownFunction(name.to_string())),
     }
 }
 
