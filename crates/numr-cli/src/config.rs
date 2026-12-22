@@ -2,9 +2,7 @@
 //! configuration. Only the keys the CLI uses are parsed; everything else is ignored.
 use directories::ProjectDirs;
 use numr_core::crypto::CryptoConfig;
-use numr_core::{
-    DecimalPlaces, DisplayOptions, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL,
-};
+use numr_core::{ApiConfig, DecimalPlaces, DisplayOptions, FetchConfig};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
@@ -12,7 +10,7 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 #[serde(default)]
 struct Config {
     preferences: Preferences,
-    api: Api,
+    api: ApiConfig,
     crypto: BTreeMap<String, CryptoConfig>,
 }
 
@@ -20,32 +18,6 @@ struct Config {
 #[serde(default)]
 struct Preferences {
     decimals: Option<DecimalPlaces>,
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct Api {
-    fiat_rates_url: String,
-    fiat_rates_fallback_url: Option<String>,
-    crypto_rates_url: String,
-    keys: ApiKeys,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ApiKeys {
-    coingecko_api_key: Option<String>,
-}
-
-impl Default for Api {
-    fn default() -> Self {
-        Self {
-            fiat_rates_url: DEFAULT_FIAT_RATES_URL.to_string(),
-            fiat_rates_fallback_url: None,
-            crypto_rates_url: DEFAULT_CRYPTO_RATES_URL.to_string(),
-            keys: ApiKeys::default(),
-        }
-    }
 }
 
 /// Settings the CLI and the JSON-RPC server take from `config.toml`.
@@ -89,19 +61,11 @@ fn load_from_path(path: &Path) -> (Settings, Option<String>) {
 
 impl From<Config> for Settings {
     fn from(config: Config) -> Self {
-        let api = config.api;
         Self {
             display: DisplayOptions {
                 decimals: config.preferences.decimals,
             },
-            fetch: FetchConfig {
-                fiat_rates_url: api.fiat_rates_url,
-                fiat_rates_fallback_url: api.fiat_rates_fallback_url,
-                crypto_rates_url: api.crypto_rates_url,
-                coingecko_api_key: api.keys.coingecko_api_key,
-                extra_coingecko_ids: BTreeMap::new(),
-            }
-            .normalized(),
+            fetch: config.api.into(),
             crypto: config.crypto,
         }
     }
@@ -110,6 +74,7 @@ impl From<Config> for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use numr_core::DEFAULT_CRYPTO_RATES_URL;
 
     #[test]
     fn reads_partial_and_legacy_configs() {

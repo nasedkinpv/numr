@@ -43,7 +43,7 @@ fn result_column_width(app: &App, area: Rect) -> u16 {
 }
 
 fn line_number_width(app: &App) -> u16 {
-    if app.show_line_numbers {
+    if app.config.preferences.show_line_numbers {
         app.lines().len().to_string().len() as u16 + 1
     } else {
         0
@@ -52,7 +52,7 @@ fn line_number_width(app: &App) -> u16 {
 
 /// The part of the terminal the interface takes: all of it, or a centered column.
 fn interface_area(app: &App, area: Rect) -> Rect {
-    if app.centered {
+    if app.config.preferences.centered {
         area.centered_horizontally(Constraint::Length(CENTERED_WIDTH))
     } else {
         area
@@ -63,9 +63,13 @@ fn interface_area(app: &App, area: Rect) -> Rect {
 fn regions(app: &App, area: Rect) -> [Rect; 4] {
     let has_error = app.current_line_error().is_some();
     Layout::vertical([
-        Constraint::Length(u16::from(app.show_header)),
+        Constraint::Length(u16::from(app.config.preferences.show_header)),
         Constraint::Fill(1),
-        Constraint::Length(if app.debug_mode && has_error { 5 } else { 0 }),
+        Constraint::Length(if app.config.preferences.debug_mode && has_error {
+            5
+        } else {
+            0
+        }),
         Constraint::Length(footer_height(app, area.width)),
     ])
     .areas(area)
@@ -73,7 +77,11 @@ fn regions(app: &App, area: Rect) -> [Rect; 4] {
 
 /// Line numbers, text and results, from left to right.
 fn columns(app: &App, area: Rect) -> [Rect; 3] {
-    let gap = if app.wrap_mode { 2 } else { 4 };
+    let gap = if app.config.preferences.wrap_mode {
+        2
+    } else {
+        4
+    };
     let numbers = line_number_width(app);
     let results = result_column_width(app, area) + gap;
     Layout::horizontal([
@@ -95,11 +103,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let area = interface_area(app, frame.area());
     let [header_area, main_area, debug_area, footer_area] = regions(app, area);
 
-    if app.show_header {
+    if app.config.preferences.show_header {
         draw_header(frame, header_area, app);
     }
 
-    if app.wrap_mode {
+    if app.config.preferences.wrap_mode {
         // Wrap mode: render each result beside the end of its expression.
         draw_wrapped_content(frame, main_area, app);
     } else {
@@ -118,7 +126,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_footer(frame, footer_area, app, result_column_width(app, area) + 4);
 
     if app.show_help {
-        draw_help_popup(frame, frame.area(), app.help_scroll, app.keybinding_mode);
+        draw_help_popup(
+            frame,
+            frame.area(),
+            app.help_scroll,
+            app.config.preferences.keybinding_mode,
+        );
     }
 
     if let Some(picker) = &app.picker {
@@ -486,7 +499,7 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
     // Right part: keybindings (different for each mode)
     let mut right: Vec<Span<'static>> = Vec::new();
 
-    match app.keybinding_mode {
+    match app.config.preferences.keybinding_mode {
         KeybindingMode::Vim => {
             match app.mode {
                 InputMode::Normal => {
@@ -515,12 +528,12 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         }
     }
 
-    if app.debug_mode {
+    if app.config.preferences.debug_mode {
         right.push("F12".fg(palette::ACCENT));
         right.push(" debug ".dim());
     }
 
-    if app.wrap_mode {
+    if app.config.preferences.wrap_mode {
         right.push("WRAP ".fg(palette::KEYWORD));
     }
 
@@ -566,7 +579,7 @@ fn build_mode_indicator(app: &App) -> Span<'static> {
             Style::new().fg(Color::Black).bg(bg_color).bold(),
         )
     } else {
-        match app.keybinding_mode {
+        match app.config.preferences.keybinding_mode {
             KeybindingMode::Standard => " STANDARD ".fg(Color::Black).bg(palette::OPERATOR).bold(),
             KeybindingMode::Vim => match app.mode {
                 InputMode::Normal => " NORMAL ".fg(Color::Black).bg(palette::ACCENT).bold(),
@@ -716,8 +729,8 @@ mod tests {
     #[test]
     fn test_viewport_dimensions_wrap_mode() {
         let mut app = App::default();
-        app.wrap_mode = true;
-        app.show_line_numbers = true;
+        app.config.preferences.wrap_mode = true;
+        app.config.preferences.show_line_numbers = true;
         app.set_lines_for_test(vec!["1".to_string(); 120]);
         let (width, height) = viewport_dimensions(
             &app,
@@ -739,8 +752,8 @@ mod tests {
             let backend = TestBackend::new(12, 4);
             let mut terminal = Terminal::new(backend).unwrap();
             let mut app = App::default();
-            app.wrap_mode = wrap_mode;
-            app.show_line_numbers = true;
+            app.config.preferences.wrap_mode = wrap_mode;
+            app.config.preferences.show_line_numbers = true;
             app.set_lines_for_test(vec![
                 "tax = 20%".into(),
                 "100 + tax".into(),
@@ -765,7 +778,7 @@ mod tests {
             let backend = TestBackend::new(32, 8);
             let mut terminal = Terminal::new(backend).unwrap();
             let mut app = App::default();
-            app.wrap_mode = true;
+            app.config.preferences.wrap_mode = true;
             let line = format!("1 + 2 + 3 + 4 + 5 + 6 + 7{comment}");
             app.set_lines_for_test(vec![line.clone()]);
             let (width, height) = viewport_dimensions(&app, Rect::new(0, 0, 32, 8));
@@ -802,8 +815,8 @@ mod tests {
         for (wrap_mode, centered) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut terminal = Terminal::new(TestBackend::new(200, 6)).unwrap();
             let mut app = App::default();
-            app.wrap_mode = wrap_mode;
-            app.centered = centered;
+            app.config.preferences.wrap_mode = wrap_mode;
+            app.config.preferences.centered = centered;
             app.set_lines_for_test(vec!["# --- Home".into(), "Item 1: $5".into()]);
             let (width, height) = viewport_dimensions(&app, Rect::new(0, 0, 200, 6));
             app.set_viewport_size(width, height);

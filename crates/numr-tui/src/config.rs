@@ -2,7 +2,7 @@
 
 use directories::ProjectDirs;
 use numr_core::crypto::CryptoConfig;
-use numr_core::{DecimalPlaces, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL};
+use numr_core::{ApiConfig, DecimalPlaces};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -64,25 +64,6 @@ pub struct FilesConfig {
     pub default_path: Option<String>,
 }
 
-/// API configuration
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ApiConfig {
-    pub fiat_rates_url: String,
-    /// Opt-in second fiat source, contacted only when `fiat_rates_url` fails.
-    /// Unset by default: no fallback host is contacted unless configured here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fiat_rates_fallback_url: Option<String>,
-    pub crypto_rates_url: String,
-    pub keys: ApiKeys,
-}
-
-/// API keys for premium services
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ApiKeys {
-    pub coingecko_api_key: Option<String>,
-}
-
 impl Config {
     /// Get the config file path
     pub fn path() -> Option<PathBuf> {
@@ -131,33 +112,10 @@ impl Config {
     }
 }
 
-impl Default for ApiConfig {
-    fn default() -> Self {
-        Self {
-            fiat_rates_url: DEFAULT_FIAT_RATES_URL.to_string(),
-            fiat_rates_fallback_url: None,
-            crypto_rates_url: DEFAULT_CRYPTO_RATES_URL.to_string(),
-            keys: ApiKeys::default(),
-        }
-    }
-}
-
-impl From<&ApiConfig> for FetchConfig {
-    fn from(config: &ApiConfig) -> Self {
-        Self {
-            fiat_rates_url: config.fiat_rates_url.clone(),
-            fiat_rates_fallback_url: config.fiat_rates_fallback_url.clone(),
-            crypto_rates_url: config.crypto_rates_url.clone(),
-            coingecko_api_key: config.keys.coingecko_api_key.clone(),
-            extra_coingecko_ids: BTreeMap::new(),
-        }
-        .normalized()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use numr_core::{ApiKeys, FetchConfig, DEFAULT_CRYPTO_RATES_URL, DEFAULT_FIAT_RATES_URL};
 
     #[test]
     fn decimal_preference_is_optional_validated_and_preserved() {
@@ -297,7 +255,7 @@ wrap_mode = true
             },
         };
 
-        let fetch: FetchConfig = (&api).into();
+        let fetch: FetchConfig = api.into();
         assert_eq!(fetch.fiat_rates_url, "https://example.com/fiat");
         assert!(fetch.fiat_rates_fallback_url.is_none());
         assert_eq!(
@@ -311,7 +269,7 @@ wrap_mode = true
     fn fiat_fallback_is_off_by_default_and_not_written_to_config() {
         let config = Config::default();
         assert!(config.api.fiat_rates_fallback_url.is_none());
-        let fetch: FetchConfig = (&config.api).into();
+        let fetch: FetchConfig = config.api.clone().into();
         assert!(fetch.fiat_rates_fallback_url.is_none());
 
         let saved = toml::to_string_pretty(&config).unwrap();
@@ -329,7 +287,7 @@ wrap_mode = true
             "[api]\nfiat_rates_fallback_url = \"https://example.com/fiat-fallback\"\n",
         )
         .unwrap();
-        let fetch: FetchConfig = (&parsed.api).into();
+        let fetch: FetchConfig = parsed.api.clone().into();
         assert_eq!(
             fetch.fiat_rates_fallback_url.as_deref(),
             Some("https://example.com/fiat-fallback")
@@ -341,7 +299,7 @@ wrap_mode = true
         for value in ["\"\"", "\"   \""] {
             let parsed: Config =
                 toml::from_str(&format!("[api]\nfiat_rates_fallback_url = {value}\n")).unwrap();
-            let fetch: FetchConfig = (&parsed.api).into();
+            let fetch: FetchConfig = parsed.api.into();
             assert!(fetch.fiat_rates_fallback_url.is_none(), "{value}");
         }
     }
@@ -352,7 +310,7 @@ wrap_mode = true
             "[api]\nfiat_rates_url = \"\"\ncrypto_rates_url = \" \"\n[api.keys]\ncoingecko_api_key = \"\"\n",
         )
         .unwrap();
-        assert_eq!(FetchConfig::from(&parsed.api), FetchConfig::default());
+        assert_eq!(FetchConfig::from(parsed.api), FetchConfig::default());
     }
 
     #[test]

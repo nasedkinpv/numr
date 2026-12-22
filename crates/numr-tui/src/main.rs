@@ -252,7 +252,7 @@ fn run_app(
 
                     // Route to mode-specific handler
                     let terminal_height = terminal.size()?.height;
-                    let result = match app.keybinding_mode {
+                    let result = match app.config.preferences.keybinding_mode {
                         KeybindingMode::Standard => {
                             handle_standard_mode(key, app, terminal_height, rate_fetcher)
                         }
@@ -288,7 +288,7 @@ enum ControlFlow {
 
 /// Update cursor style based on current mode
 fn update_cursor_style(stdout: &mut io::Stdout, app: &App) -> io::Result<()> {
-    match (app.keybinding_mode, app.mode) {
+    match (app.config.preferences.keybinding_mode, app.mode) {
         (KeybindingMode::Standard, _) => execute!(stdout, SetCursorStyle::BlinkingBar)?,
         (KeybindingMode::Vim, InputMode::Normal) => {
             execute!(stdout, SetCursorStyle::DefaultUserShape)?
@@ -556,7 +556,7 @@ mod tests {
     fn standard_mode_edits_unicode_and_moves_between_lines() {
         let rate_fetcher = RateFetcher::new();
         let mut app = App::default();
-        app.keybinding_mode = KeybindingMode::Standard;
+        app.config.preferences.keybinding_mode = KeybindingMode::Standard;
         app.mode = InputMode::Insert;
 
         handle_standard_mode(
@@ -587,7 +587,7 @@ mod tests {
     fn standard_mode_supports_terminal_native_deletion_shortcuts() {
         let rate_fetcher = RateFetcher::new();
         let mut app = App::default();
-        app.keybinding_mode = KeybindingMode::Standard;
+        app.config.preferences.keybinding_mode = KeybindingMode::Standard;
 
         for c in "hello world  ".chars() {
             handle_standard_mode(

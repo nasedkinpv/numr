@@ -62,10 +62,7 @@ pub struct App {
     document: Document,
     view: ViewState,
     pub mode: InputMode,
-    pub keybinding_mode: KeybindingMode,
     pub pending: PendingCommand,
-    pub debug_mode: bool,
-    pub wrap_mode: bool,
     pub fetch_status: FetchStatus,
     pub fetch_start: Option<Instant>,
     /// Freshness of the rates in use and pacing of retries while offline
@@ -74,44 +71,29 @@ pub struct App {
     pub status_start: Option<Instant>,
     pub show_help: bool,
     pub help_scroll: usize,
-    pub show_line_numbers: bool,
-    pub show_header: bool,
-    pub centered: bool,
     pub show_quit_confirmation: bool,
     load_failed: bool,
     /// Documents popup (Ctrl+O), when open
     pub picker: Option<Picker>,
     /// The document numr started with, pinned first in the popup
     start_path: Option<PathBuf>,
-    config: Config,
+    pub config: Config,
     /// CoinGecko ids of the `[crypto]` entries registered on the document engine
     crypto_ids: std::collections::BTreeMap<String, String>,
 }
 
 impl App {
     pub fn new(path: Option<PathBuf>, config: Config) -> Self {
-        let keybinding_mode = config.preferences.keybinding_mode;
-        let mode = match keybinding_mode {
+        let mode = match config.preferences.keybinding_mode {
             KeybindingMode::Standard => InputMode::Insert,
             KeybindingMode::Vim => InputMode::Normal,
         };
-        let wrap_mode = config.preferences.wrap_mode;
-        let show_line_numbers = config.preferences.show_line_numbers;
-        let show_header = config.preferences.show_header;
-        let centered = config.preferences.centered;
-        let debug_mode = config.preferences.debug_mode;
 
         let mut app = Self {
             start_path: path.clone(),
             document: Document::new(path),
             config,
-            keybinding_mode,
             mode,
-            wrap_mode,
-            show_line_numbers,
-            show_header,
-            centered,
-            debug_mode,
             ..Self::default()
         };
 
@@ -196,19 +178,8 @@ impl App {
         self.config.preferences.autosave_on_quit && !self.load_failed
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_autosave_on_quit_for_test(&mut self, enabled: bool) {
-        self.config.preferences.autosave_on_quit = enabled;
-    }
-
-    /// Save current preferences to config file
+    /// Write the config after a preference changed
     fn save_config(&mut self) {
-        self.config.preferences.keybinding_mode = self.keybinding_mode;
-        self.config.preferences.wrap_mode = self.wrap_mode;
-        self.config.preferences.show_line_numbers = self.show_line_numbers;
-        self.config.preferences.show_header = self.show_header;
-        self.config.preferences.centered = self.centered;
-        self.config.preferences.debug_mode = self.debug_mode;
         if let Err(error) = self.config.save() {
             self.set_status(&format!("Config error: {error}"));
         }
@@ -216,28 +187,32 @@ impl App {
 
     /// Build fetch configuration for exchange-rate APIs from persisted settings.
     pub fn fetch_config(&self) -> FetchConfig {
-        let mut fetch = FetchConfig::from(&self.config.api);
+        let mut fetch = FetchConfig::from(self.config.api.clone());
         fetch.extra_coingecko_ids.clone_from(&self.crypto_ids);
         fetch
     }
 
     /// Update viewport dimensions and keep the cursor visible within them.
     pub fn set_viewport_size(&mut self, width: usize, height: usize) {
-        self.view
-            .set_viewport_size(width, height, &self.document, self.wrap_mode);
+        self.view.set_viewport_size(
+            width,
+            height,
+            &self.document,
+            self.config.preferences.wrap_mode,
+        );
     }
 
     /// Toggle debug mode
     pub fn toggle_debug(&mut self) {
-        self.debug_mode = !self.debug_mode;
+        self.config.preferences.debug_mode = !self.config.preferences.debug_mode;
         self.save_config();
     }
 
     /// Toggle wrap mode
     pub fn toggle_wrap(&mut self) {
-        self.wrap_mode = !self.wrap_mode;
+        self.config.preferences.wrap_mode = !self.config.preferences.wrap_mode;
         self.view
-            .sync_after_wrap_toggle(self.wrap_mode, &self.document);
+            .sync_after_wrap_toggle(self.config.preferences.wrap_mode, &self.document);
         self.save_config();
     }
 
@@ -344,30 +319,32 @@ impl App {
 
     /// Toggle line numbers
     pub fn toggle_line_numbers(&mut self) {
-        self.show_line_numbers = !self.show_line_numbers;
+        self.config.preferences.show_line_numbers = !self.config.preferences.show_line_numbers;
         self.save_config();
     }
 
     /// Toggle header visibility
     pub fn toggle_header(&mut self) {
-        self.show_header = !self.show_header;
+        self.config.preferences.show_header = !self.config.preferences.show_header;
         self.save_config();
     }
 
     /// Toggle between the full width and a centered column
     pub fn toggle_centered(&mut self) {
-        self.centered = !self.centered;
+        self.config.preferences.centered = !self.config.preferences.centered;
         self.save_config();
     }
 
     /// Page up
     pub fn page_up(&mut self) {
-        self.view.page_up(&self.document, self.wrap_mode);
+        self.view
+            .page_up(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Page down
     pub fn page_down(&mut self) {
-        self.view.page_down(&self.document, self.wrap_mode);
+        self.view
+            .page_down(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Insert a character at cursor position
@@ -377,7 +354,7 @@ impl App {
         if self.document.insert_char(line, char_col, c) {
             self.view.cursor_x += 1;
             self.view
-                .ensure_cursor_visible(&self.document, self.wrap_mode);
+                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
         }
     }
 
@@ -389,7 +366,7 @@ impl App {
             self.view.cursor_y = new_y;
             self.view.cursor_x = new_x;
             self.view
-                .ensure_cursor_visible(&self.document, self.wrap_mode);
+                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
         }
     }
 
@@ -400,7 +377,7 @@ impl App {
             .delete_char_forward(self.view.cursor_y, self.view.cursor_x)
         {
             self.view
-                .ensure_cursor_visible(&self.document, self.wrap_mode);
+                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
         }
     }
 
@@ -435,13 +412,14 @@ impl App {
             .delete_range(self.view.cursor_y, column..self.view.cursor_x);
         self.view.cursor_x = column;
         self.view
-            .ensure_cursor_visible(&self.document, self.wrap_mode);
+            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Clear the whole document (Ctrl+n)
     pub fn clear_document(&mut self) {
         self.document.clear();
-        self.view.move_to_first_line(&self.document, self.wrap_mode);
+        self.view
+            .move_to_first_line(&self.document, self.config.preferences.wrap_mode);
         self.set_status("Document cleared; quit without saving to restore the file");
     }
 
@@ -450,7 +428,7 @@ impl App {
         self.view.cursor_y = self.document.delete_line(self.view.cursor_y);
         self.view.cursor_x = 0;
         self.view
-            .ensure_cursor_visible(&self.document, self.wrap_mode);
+            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Insert a new line
@@ -462,18 +440,20 @@ impl App {
             self.view.cursor_y = new_y;
             self.view.cursor_x = new_x;
             self.view
-                .ensure_cursor_visible(&self.document, self.wrap_mode);
+                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
         }
     }
 
     /// Move cursor up
     pub fn move_up(&mut self) {
-        self.view.move_up(&self.document, self.wrap_mode);
+        self.view
+            .move_up(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move cursor down
     pub fn move_down(&mut self) {
-        self.view.move_down(&self.document, self.wrap_mode);
+        self.view
+            .move_down(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Calculate wrapped height of a line
@@ -491,32 +471,38 @@ impl App {
 
     /// Move cursor left
     pub fn move_left(&mut self) {
-        self.view.move_left(&self.document, self.wrap_mode);
+        self.view
+            .move_left(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move cursor right
     pub fn move_right(&mut self) {
-        self.view.move_right(&self.document, self.wrap_mode);
+        self.view
+            .move_right(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move to start of current line
     pub fn move_to_line_start(&mut self) {
-        self.view.move_to_line_start(&self.document, self.wrap_mode);
+        self.view
+            .move_to_line_start(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move to end of current line
     pub fn move_to_line_end(&mut self) {
-        self.view.move_to_line_end(&self.document, self.wrap_mode);
+        self.view
+            .move_to_line_end(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move to first line (gg in vim)
     pub fn move_to_first_line(&mut self) {
-        self.view.move_to_first_line(&self.document, self.wrap_mode);
+        self.view
+            .move_to_first_line(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move to last line (G in vim)
     pub fn move_to_last_line(&mut self) {
-        self.view.move_to_last_line(&self.document, self.wrap_mode);
+        self.view
+            .move_to_last_line(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Delete from cursor to end of line (D in vim)
@@ -526,23 +512,26 @@ impl App {
             .delete_to_line_end(self.view.cursor_y, self.view.cursor_x)
         {
             self.view
-                .ensure_cursor_visible(&self.document, self.wrap_mode);
+                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
         }
     }
 
     /// Move to next word start (w in vim)
     pub fn move_word_forward(&mut self) {
-        self.view.move_word_forward(&self.document, self.wrap_mode);
+        self.view
+            .move_word_forward(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move to previous word start (b in vim)
     pub fn move_word_backward(&mut self) {
-        self.view.move_word_backward(&self.document, self.wrap_mode);
+        self.view
+            .move_word_backward(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Move to end of word (e in vim)
     pub fn move_word_end(&mut self) {
-        self.view.move_word_end(&self.document, self.wrap_mode);
+        self.view
+            .move_word_end(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Join the current line with the next line, inserting a single space when needed.
@@ -563,7 +552,7 @@ impl App {
 
     /// Toggle keybinding mode between Vim and Standard
     pub fn toggle_keybinding_mode(&mut self) {
-        self.keybinding_mode = match self.keybinding_mode {
+        self.config.preferences.keybinding_mode = match self.config.preferences.keybinding_mode {
             KeybindingMode::Vim => {
                 self.mode = InputMode::Insert;
                 KeybindingMode::Standard
@@ -647,10 +636,7 @@ impl Default for App {
             crypto_ids: std::collections::BTreeMap::new(),
             view: ViewState::default(),
             mode: InputMode::Normal,
-            keybinding_mode: KeybindingMode::Vim,
             pending: PendingCommand::None,
-            debug_mode: false,
-            wrap_mode: false,
             fetch_status: FetchStatus::Idle,
             fetch_start: None,
             rate_refresh: RefreshState::default(),
@@ -658,9 +644,6 @@ impl Default for App {
             status_start: None,
             show_help: false,
             help_scroll: 0,
-            show_line_numbers: false,
-            show_header: false,
-            centered: false,
             show_quit_confirmation: false,
             load_failed: false,
             picker: None,

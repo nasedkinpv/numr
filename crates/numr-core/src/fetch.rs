@@ -6,7 +6,7 @@
 use crate::error::RateError;
 use crate::types::{Currency, CURRENCIES};
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
@@ -53,6 +53,49 @@ impl FetchConfig {
             coingecko_api_key: self.coingecko_api_key.and_then(set),
             extra_coingecko_ids: self.extra_coingecko_ids,
         }
+    }
+}
+
+/// The `[api]` section of the native `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiConfig {
+    pub fiat_rates_url: String,
+    /// See [`FetchConfig::fiat_rates_fallback_url`]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fiat_rates_fallback_url: Option<String>,
+    pub crypto_rates_url: String,
+    pub keys: ApiKeys,
+}
+
+/// API keys for premium services
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiKeys {
+    pub coingecko_api_key: Option<String>,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            fiat_rates_url: DEFAULT_FIAT_RATES_URL.to_string(),
+            fiat_rates_fallback_url: None,
+            crypto_rates_url: DEFAULT_CRYPTO_RATES_URL.to_string(),
+            keys: ApiKeys::default(),
+        }
+    }
+}
+
+impl From<ApiConfig> for FetchConfig {
+    fn from(api: ApiConfig) -> Self {
+        Self {
+            fiat_rates_url: api.fiat_rates_url,
+            fiat_rates_fallback_url: api.fiat_rates_fallback_url,
+            crypto_rates_url: api.crypto_rates_url,
+            coingecko_api_key: api.keys.coingecko_api_key,
+            extra_coingecko_ids: BTreeMap::new(),
+        }
+        .normalized()
     }
 }
 

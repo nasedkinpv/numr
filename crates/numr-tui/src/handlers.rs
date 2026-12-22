@@ -98,8 +98,9 @@ pub fn handle_help(
         };
     }
 
-    let max_scroll = popups::help_max_scroll(terminal_height, app.keybinding_mode);
-    let vim = app.keybinding_mode == KeybindingMode::Vim;
+    let max_scroll =
+        popups::help_max_scroll(terminal_height, app.config.preferences.keybinding_mode);
+    let vim = app.config.preferences.keybinding_mode == KeybindingMode::Vim;
 
     match key_code {
         KeyCode::Char('?') | KeyCode::F(1) | KeyCode::Esc => {
@@ -266,7 +267,7 @@ pub fn handle_keybinding_toggle(app: &mut App) {
     use crate::app::KeybindingMode;
 
     app.toggle_keybinding_mode();
-    let mode_name = match app.keybinding_mode {
+    let mode_name = match app.config.preferences.keybinding_mode {
         KeybindingMode::Vim => "Vim",
         KeybindingMode::Standard => "Standard",
     };
@@ -345,7 +346,7 @@ mod tests {
         let path = dir.join("doc.numr");
 
         let mut app = App::new(Some(path.clone()), crate::config::Config::default());
-        app.set_autosave_on_quit_for_test(true);
+        app.config.preferences.autosave_on_quit = true;
         app.insert_char('1');
         assert!(app.is_dirty());
 
@@ -359,7 +360,7 @@ mod tests {
     #[test]
     fn autosave_on_quit_falls_back_to_confirmation_when_save_fails() {
         let mut app = App::default();
-        app.set_autosave_on_quit_for_test(true);
+        app.config.preferences.autosave_on_quit = true;
         app.insert_char('1');
 
         assert!(matches!(
@@ -380,7 +381,7 @@ mod tests {
 
         for mode in [KeybindingMode::Standard, KeybindingMode::Vim] {
             let mut app = App::default();
-            app.keybinding_mode = mode;
+            app.config.preferences.keybinding_mode = mode;
             assert!(handle_help(KeyCode::F(1), &mut app, 24));
             assert!(app.show_help);
             assert!(handle_help(KeyCode::Down, &mut app, 24));
