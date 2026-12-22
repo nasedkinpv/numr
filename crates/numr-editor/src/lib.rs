@@ -5,7 +5,7 @@ mod text;
 pub mod wasm;
 
 pub use highlight::{
-    expression_prefix, tokenize, tokenize_with_names, tokenize_with_variables, Names, Token,
-    TokenType,
+    expression_prefix, separator_title, tokenize, tokenize_with_names, tokenize_with_variables,
+    Names, Token, TokenType,
 };
 pub use text::char_to_byte_idx;

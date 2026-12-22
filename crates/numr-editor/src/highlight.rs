@@ -15,6 +15,7 @@
 //! - **Keywords**: Conversion keywords (in, to, of)
 //! - **Functions**: Built-in functions (sum, avg, sqrt, etc.)
 //! - **Comments**: Lines or inline text starting with # or //
+//! - **Labels**: Text closed by `:` before a calculation
 //!
 //! # Example
 //!
@@ -28,6 +29,7 @@
 
 use numr_core::{
     catalog::{is_builtin_function, ANSWER_ALIASES, KEYWORDS, MATH_CONSTANTS},
+    parser::label_len,
     types::unit::{all_aliases, all_symbols},
     Currency,
 };
@@ -47,7 +49,8 @@ pub enum TokenType {
     Keyword,  // "in", "of", "to"
     Function, // "sum", "avg", etc.
     Comment,
-    Text, // Unrecognized prose
+    Label, // "Rent (march):"
+    Text,  // Unrecognized prose
     Whitespace,
     Punctuation,
 }
@@ -113,6 +116,23 @@ pub fn tokenize(input: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0;
+
+    // A label is one token, whatever words and numbers it contains.
+    if let Some(len) = label_len(input) {
+        let start = input.len() - trimmed.len();
+        for (text, token_type) in [
+            (&input[..start], TokenType::Whitespace),
+            (&input[start..len], TokenType::Label),
+        ] {
+            if !text.is_empty() {
+                tokens.push(Token {
+                    text: text.to_string(),
+                    token_type,
+                });
+            }
+        }
+        i = input[..len].chars().count();
+    }
 
     // Check if line has assignment (word = ...) to identify variable definition
     let assignment_var = find_assignment_variable(input);
@@ -316,6 +336,20 @@ pub fn expression_prefix(input: &str) -> &str {
     input[..comment_start].trim_end()
 }
 
+/// The title of a separator line, a comment that starts with a rule: `# --- Home`
+/// gives `Home`, a bare `# ---` gives an empty title.
+pub fn separator_title(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let comment = input
+        .strip_prefix('#')
+        .or_else(|| input.strip_prefix("//"))?
+        .trim_start();
+    let title = comment.trim_start_matches('-');
+    let is_rule = comment.len() - title.len() >= 3;
+    (is_rule && (title.is_empty() || title.starts_with(char::is_whitespace)))
+        .then(|| title.trim_end_matches('-').trim())
+}
+
 /// Find variable name if line is an assignment (e.g., "tax = 20%" returns Some("tax"))
 fn find_assignment_variable(input: &str) -> Option<&str> {
     if let Some((var_part, _)) = input.split_once('=') {
@@ -354,6 +388,45 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_is_one_token_and_keeps_the_text() {
+        for (input, label) in [
+            ("Item 1: 500", "Item 1:"),
+            ("Rent (march): €850", "Rent (march):"),
+            ("  Hotel, 3 nights: 3 * €95", "Hotel, 3 nights:"),
+            ("km: 5", "km:"),
+        ] {
+            let tokens = tokenize(input);
+            assert!(has_token(&tokens, label, TokenType::Label), "{input}");
+            let text: String = tokens.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(text, input);
+        }
+        for input in ["x + 2: 7", "12:30", "5 # note: 7", "1.5.2kg: 5"] {
+            let tokens = tokenize(input);
+            assert!(
+                tokens.iter().all(|t| t.token_type != TokenType::Label),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn separators_are_comments_that_start_with_a_rule() {
+        for (input, title) in [
+            ("# ---", Some("")),
+            ("#--------", Some("")),
+            ("  // --- Home ---", Some("Home")),
+            ("# --- Q1 2026", Some("Q1 2026")),
+            ("# Home", None),
+            ("# -- Home", None),
+            ("# ---> Home", None),
+            ("---", None),
+            ("5 # ---", None),
+        ] {
+            assert_eq!(separator_title(input), title, "{input}");
+        }
+    }
 
     #[test]
     fn leading_dot_belongs_to_the_number() {

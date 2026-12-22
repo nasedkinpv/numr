@@ -4,8 +4,8 @@ mod ast;
 mod line;
 
 pub use ast::{Ast, BinaryOp, Expr};
-pub use line::parse_line;
 pub(crate) use line::parse_next_line;
+pub use line::{label_len, parse_line};
 
 use pest::Parser;
 use pest_derive::Parser;

@@ -1,12 +1,12 @@
 //! Minimal UI rendering
 
-use numr_editor::Names;
+use numr_editor::{separator_title, Names};
 
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Wrap},
+    widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -29,6 +29,10 @@ use numr_editor::TokenType;
 /// Maximum width for the results column (characters)
 const MAX_RESULT_WIDTH: u16 = 40;
 
+/// Widest text column. On a wide terminal the results stay next to the text
+/// instead of moving to the far edge.
+const MAX_TEXT_WIDTH: u16 = 80;
+
 /// Estimated width of hints section for layout calculations
 const HINTS_WIDTH_ESTIMATE: u16 = 53;
 
@@ -47,64 +51,45 @@ fn line_number_width(app: &App) -> u16 {
     }
 }
 
-pub fn viewport_dimensions(app: &App, area: Rect) -> (usize, usize) {
-    let max_result_width = result_column_width(app, area);
+/// Header, content, debug panel and footer, from top to bottom.
+fn regions(app: &App, area: Rect) -> [Rect; 4] {
     let has_error = app.current_line_error().is_some();
-    let debug_height = if app.debug_mode && has_error { 5 } else { 0 };
-    let header_height = if app.show_header { 1 } else { 0 };
-    let footer_h = footer_height(app, area.width);
-
-    let [_header_area, main_area, _debug_area, _footer_area] = Layout::vertical([
-        Constraint::Length(header_height),
+    Layout::vertical([
+        Constraint::Length(u16::from(app.show_header)),
         Constraint::Fill(1),
-        Constraint::Length(debug_height),
-        Constraint::Length(footer_h),
+        Constraint::Length(if app.debug_mode && has_error { 5 } else { 0 }),
+        Constraint::Length(footer_height(app, area.width)),
     ])
-    .areas(area);
+    .areas(area)
+}
 
-    let line_num_width = line_number_width(app);
+/// Line numbers, text and results, from left to right.
+fn columns(app: &App, area: Rect) -> [Rect; 3] {
+    let gap = if app.wrap_mode { 2 } else { 4 };
+    let numbers = line_number_width(app);
+    let results = result_column_width(app, area) + gap;
+    let area = Rect {
+        width: area.width.min(numbers + MAX_TEXT_WIDTH + results),
+        ..area
+    };
+    Layout::horizontal([
+        Constraint::Length(numbers),
+        Constraint::Fill(1),
+        Constraint::Length(results),
+    ])
+    .areas(area)
+}
 
-    if app.wrap_mode {
-        let width = main_area
-            .width
-            .saturating_sub(max_result_width + 2 + line_num_width) as usize;
-        (width, main_area.height as usize)
-    } else {
-        let [_nums_area, rest_area] =
-            Layout::horizontal([Constraint::Length(line_num_width), Constraint::Fill(1)])
-                .areas(main_area);
-        let [input_area, _result_area] = Layout::horizontal([
-            Constraint::Fill(1),
-            Constraint::Length(max_result_width + 4),
-        ])
-        .areas(rest_area);
-        (input_area.width as usize, input_area.height as usize)
-    }
+pub fn viewport_dimensions(app: &App, area: Rect) -> (usize, usize) {
+    let [_, main_area, _, _] = regions(app, area);
+    let [_, input_area, _] = columns(app, main_area);
+    (input_area.width as usize, input_area.height as usize)
 }
 
 /// Main draw function
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-
-    let max_result_width = result_column_width(app, area);
-
-    // Reserve space for debug panel if in debug mode and there's an error
-    let has_error = app.current_line_error().is_some();
-    let debug_height = if app.debug_mode && has_error { 5 } else { 0 };
-    let header_height = if app.show_header { 1 } else { 0 };
-    let footer_h = footer_height(app, area.width);
-
-    // Layout: Header (optional) | Input/Results | Debug (optional) | Footer
-    let [header_area, main_area, debug_area, footer_area] = Layout::vertical([
-        Constraint::Length(header_height),
-        Constraint::Fill(1),
-        Constraint::Length(debug_height),
-        Constraint::Length(footer_h),
-    ])
-    .areas(area);
-
-    // Calculate width for line numbers
-    let line_num_width = line_number_width(app);
+    let [header_area, main_area, debug_area, footer_area] = regions(app, area);
 
     if app.show_header {
         draw_header(frame, header_area, app);
@@ -112,30 +97,21 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     if app.wrap_mode {
         // Wrap mode: render each result beside the end of its expression.
-        draw_wrapped_content(frame, main_area, app, max_result_width, line_num_width);
+        draw_wrapped_content(frame, main_area, app);
     } else {
-        // Normal mode: three columns [nums | input | results]
-        let [nums_area, rest_area] =
-            Layout::horizontal([Constraint::Length(line_num_width), Constraint::Fill(1)])
-                .areas(main_area);
-
-        let [input_area, result_area] = Layout::horizontal([
-            Constraint::Fill(1),
-            Constraint::Length(max_result_width + 4),
-        ])
-        .areas(rest_area);
-
+        let [nums_area, input_area, result_area] = columns(app, main_area);
         draw_line_numbers(frame, nums_area, app);
         draw_input(frame, input_area, app);
         draw_results(frame, result_area, app);
+        draw_separators(frame, input_area.union(result_area), app);
     }
 
     // Draw debug panel if enabled and there's an error
-    if app.debug_mode && has_error {
+    if debug_area.height > 0 {
         draw_debug_panel(frame, debug_area, app);
     }
 
-    draw_footer(frame, footer_area, app, max_result_width + 4);
+    draw_footer(frame, footer_area, app, result_column_width(app, area) + 4);
 
     if app.show_help {
         draw_help_popup(frame, area, app.help_scroll, app.keybinding_mode);
@@ -167,16 +143,10 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Draw wrapped content with results anchored to each expression, before comments.
-fn draw_wrapped_content(
-    frame: &mut Frame,
-    area: Rect,
-    app: &App,
-    result_width: u16,
-    line_num_width: u16,
-) {
+fn draw_wrapped_content(frame: &mut Frame, area: Rect, app: &App) {
     let variables = app.variable_names();
     let mut cursor_set = false;
-    let input_width = area.width.saturating_sub(line_num_width + result_width + 2);
+    let input_width = columns(app, area)[1].width;
 
     let mut current_visual_row = 0;
     let mut rendered_height = 0;
@@ -224,14 +194,7 @@ fn draw_wrapped_content(
                     height: visible_rows,
                 };
 
-                // Split row into [nums | input | result]
-                let [nums_area, rest_area] =
-                    Layout::horizontal([Constraint::Length(line_num_width), Constraint::Fill(1)])
-                        .areas(row_area);
-
-                let [input_area, result_area] =
-                    Layout::horizontal([Constraint::Fill(1), Constraint::Length(result_width + 2)])
-                        .areas(rest_area);
+                let [nums_area, input_area, result_area] = columns(app, row_area);
 
                 // Render line number (only if we are showing the first row of the line)
                 if skip_rows == 0 {
@@ -249,7 +212,12 @@ fn draw_wrapped_content(
                     frame.render_widget(num_para, num_rect);
                 }
 
-                frame.render_widget(input_para.scroll((skip_rows, 0)), input_area);
+                let separator = separator_line(app, line_idx, input_area.union(result_area));
+                if let Some(separator) = separator.filter(|_| line_height == 1) {
+                    frame.render_widget(separator, input_area.union(result_area));
+                } else {
+                    frame.render_widget(input_para.scroll((skip_rows, 0)), input_area);
+                }
                 let marker_cells = take_marker_cells(
                     frame.buffer_mut(),
                     input_area,
@@ -359,6 +327,31 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
 
     let paragraph = Paragraph::new(lines).right_aligned();
     frame.render_widget(paragraph, area);
+}
+
+/// A separator comment drawn as its title and a rule across the text and results.
+/// The line under the cursor keeps its source, so it can be edited.
+fn separator_line(app: &App, line_idx: usize, area: Rect) -> Option<Line<'static>> {
+    let title =
+        separator_title(app.lines().get(line_idx)?).filter(|_| line_idx != app.cursor_y())?;
+    let title = Line::from(if title.is_empty() {
+        String::new()
+    } else {
+        format!("{title} ")
+    });
+    let rule = "─".repeat((area.width as usize).saturating_sub(title.width()));
+    let mut line = title.fg(palette::TEXT).bold();
+    line.push_span(Span::styled(rule, Style::new().fg(palette::DIM).not_bold()));
+    Some(line)
+}
+
+fn draw_separators(frame: &mut Frame, area: Rect, app: &App) {
+    for (row, line_idx) in area.rows().zip(app.viewport_y()..) {
+        if let Some(separator) = separator_line(app, line_idx, area) {
+            frame.render_widget(Clear, row);
+            frame.render_widget(separator, row);
+        }
+    }
 }
 
 fn highlighted_value_line(text: &str) -> Line<'static> {
@@ -621,6 +614,7 @@ mod tests {
             (TokenType::Keyword, palette::KEYWORD),
             (TokenType::Function, palette::OPERATOR),
             (TokenType::Comment, palette::DIM),
+            (TokenType::Label, palette::LABEL),
             (TokenType::Text, palette::TEXT),
             (TokenType::Whitespace, Color::Reset),
             (TokenType::Punctuation, palette::DIM),
@@ -796,6 +790,43 @@ mod tests {
                     != " ")),
                 "comment should wrap below the result: {comment}"
             );
+        }
+    }
+
+    #[test]
+    fn separators_span_both_columns_and_results_stay_near_the_text() {
+        for wrap_mode in [false, true] {
+            let mut terminal = Terminal::new(TestBackend::new(200, 6)).unwrap();
+            let mut app = App::default();
+            app.wrap_mode = wrap_mode;
+            app.set_lines_for_test(vec!["# --- Home".into(), "Item 1: 5".into()]);
+            let (width, height) = viewport_dimensions(&app, Rect::new(0, 0, 200, 6));
+            app.set_viewport_size(width, height);
+            assert_eq!(width, usize::from(MAX_TEXT_WIDTH));
+
+            let mut rows = |app: &App| -> Vec<String> {
+                terminal.draw(|frame| draw(frame, app)).unwrap();
+                let buffer = terminal.backend().buffer();
+                (0..2)
+                    .map(|y| {
+                        (0..200)
+                            .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                            .collect::<String>()
+                            .trim_end()
+                            .to_string()
+                    })
+                    .collect()
+            };
+
+            // The cursor is on the separator: its source can be edited.
+            assert!(rows(&app)[0].contains("# --- Home"));
+
+            app.move_down();
+            let shown = rows(&app);
+            assert!(shown[0].contains("Home ───"), "{}", shown[0]);
+            assert!(!shown[0].contains('#'));
+            assert!(shown[1].ends_with(" 5"));
+            assert_eq!(shown[0].chars().count(), shown[1].chars().count());
         }
     }
 }

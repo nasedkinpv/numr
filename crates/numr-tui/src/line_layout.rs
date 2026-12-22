@@ -123,6 +123,7 @@ pub(crate) fn token_color(token_type: TokenType) -> Color {
         TokenType::Keyword => palette::KEYWORD,
         TokenType::Function => palette::OPERATOR,
         TokenType::Comment => palette::DIM,
+        TokenType::Label => palette::LABEL,
         TokenType::Text => palette::TEXT,
         TokenType::Whitespace => Color::Reset,
         TokenType::Punctuation => palette::DIM,

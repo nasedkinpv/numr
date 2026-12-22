@@ -6,9 +6,8 @@
 //! - words before an assignment: `Q1 revenue = 1200` assigns `revenue`. `=` always
 //!   assigns, so an invalid right-hand side is an error, never a value of its own.
 
-use super::{parse_statement, try_parse_exact, validate_limits, Ast, NumrParser, Rule};
+use super::{parse_statement, try_parse_exact, validate_limits, Ast};
 use crate::ParseError;
-use pest::Parser;
 
 const MAX_LABEL_CHARS: usize = 128;
 
@@ -82,9 +81,7 @@ fn parse_after_words(input: &str) -> Result<Ast, ParseError> {
 
 /// Parse the calculation after a label closed by `:` or before an assignment.
 fn parse_after_label(input: &str) -> Result<Ast, ParseError> {
-    // Delimiters inside a comment are prose.
-    let code = input.split('#').next().unwrap_or_default();
-    let code = code.split("//").next().unwrap_or_default().trim_start();
+    let code = strip_comment(input).trim_start();
     let (label, rest) = code
         .split_once(':')
         .or_else(|| split_before_assignment(code))
@@ -93,6 +90,20 @@ fn parse_after_label(input: &str) -> Result<Ast, ParseError> {
         return Err(ParseError::InvalidSyntax);
     }
     parse_after_words(rest)
+}
+
+/// Byte length of a leading label closed by `:`, including the colon, for highlighting:
+/// `Rent (march): 500` gives the length of `Rent (march):`.
+#[must_use]
+pub fn label_len(input: &str) -> Option<usize> {
+    let (label, _) = strip_comment(input).split_once(':')?;
+    is_label(label.trim_start()).then_some(label.len() + 1)
+}
+
+/// Delimiters inside a comment are prose.
+fn strip_comment(input: &str) -> &str {
+    let code = input.split('#').next().unwrap_or_default();
+    code.split("//").next().unwrap_or_default()
 }
 
 /// Split `Q1 revenue = 1200` into `Q1` and ` revenue = 1200`.
@@ -141,6 +152,40 @@ fn has_valid_number(word: &str) -> bool {
     !number
         .trim_start_matches('.')
         .starts_with(|c: char| c.is_ascii_digit())
-        || NumrParser::parse(Rule::number, number)
-            .is_ok_and(|mut pairs| pairs.next().is_some_and(|p| p.as_str() == number))
+        || is_number(number)
+}
+
+/// The grammar's `number` rule for text made of digits, `.` and `_`. Written out so that
+/// the editor's WASM, which only needs labels, doesn't carry the whole parser.
+fn is_number(text: &str) -> bool {
+    let digits = |part: &str| part.split('_').all(|group| !group.is_empty());
+    match text.split_once('.') {
+        Some((whole, fraction)) => {
+            (whole.is_empty() || digits(whole)) && !fraction.contains('.') && digits(fraction)
+        }
+        None => digits(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{NumrParser, Rule};
+    use super::*;
+    use pest::Parser;
+
+    #[test]
+    fn is_number_agrees_with_the_grammar() {
+        let mut texts = vec![String::new()];
+        for _ in 0..7 {
+            texts = texts
+                .iter()
+                .flat_map(|text| ["1", ".", "_"].map(|c| format!("{text}{c}")))
+                .collect();
+            for text in &texts {
+                let parsed = NumrParser::parse(Rule::number, text)
+                    .is_ok_and(|mut pairs| pairs.next().is_some_and(|p| p.as_str() == text));
+                assert_eq!(is_number(text), parsed, "{text}");
+            }
+        }
+    }
 }

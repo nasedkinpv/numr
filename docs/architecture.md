@@ -85,7 +85,7 @@ Cryptocurrencies from the `[crypto]` config are engine-scoped extensions, not re
 
 ### `numr-editor`
 
-`numr-editor` owns UI-agnostic semantic tokenization and small UTF-8 text primitives such as character-to-byte index conversion. It does not own an editable buffer or document state. Native and WASM frontends supply their known variable names to `tokenize_with_variables` when they need semantic variable highlighting.
+`numr-editor` owns UI-agnostic semantic tokenization and small UTF-8 text primitives such as character-to-byte index conversion. It does not own an editable buffer or document state. Native and WASM frontends supply their known variable names to `tokenize_with_variables` when they need semantic variable highlighting. Labels are recognized by `numr_core::parser::label_len`, the rule the parser itself uses, and `separator_title` recognizes separator comments, so every frontend agrees on both.
 
 ### `numr-cli`
 
@@ -95,7 +95,7 @@ The JSON-RPC parser/validator/dispatcher is independent of stdin/stdout, which k
 
 ### `numr-tui`
 
-`numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui.
+`numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui. Inside `app`, `document` holds the lines and their results, `view` the cursor and scrolling, `operations` opens, saves and renames documents, and `popup` drives the documents popup.
 
 Named documents are managed in two layers that know nothing about keys or popups. `documents::Library` lists, creates, renames, and deletes `*.numr` files in one folder; it never overwrites a document (new files are written privately and linked into place, renames link the new name before removing the old one) and leaves the folder unchanged when an operation fails. `App` builds the document operations on top (`open_document`, `create_document`, `save_document_as`, `rename_document`, `delete_document`): operations that replace the open document take `UnsavedChanges::Refuse` or `Discard`, a load error keeps the current document open, and the open document cannot be deleted.
 

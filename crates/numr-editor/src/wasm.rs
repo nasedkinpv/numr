@@ -8,7 +8,8 @@
 use wasm_bindgen::prelude::*;
 
 use crate::highlight::{
-    expression_prefix, tokenize as tokenize_line, tokenize_with_names as tokenize_line_with_names,
+    expression_prefix, separator_title as line_separator_title, tokenize as tokenize_line,
+    tokenize_with_names as tokenize_line_with_names,
     tokenize_with_variables as tokenize_line_with_variables, Names,
 };
 use std::collections::HashSet;
@@ -47,6 +48,12 @@ pub fn tokenize_with_names(input: &str, variable_names: &str, currency_names: &s
 #[wasm_bindgen(js_name = expressionPrefixUtf16Len)]
 pub fn expression_prefix_utf16_len(input: &str) -> usize {
     expression_prefix(input).encode_utf16().count()
+}
+
+/// Title of a separator line such as `# --- Home`; undefined for any other line.
+#[wasm_bindgen(js_name = separatorTitle)]
+pub fn separator_title(input: &str) -> Option<String> {
+    line_separator_title(input).map(str::to_owned)
 }
 
 fn tokens_to_json(tokens: impl serde::Serialize) -> String {
