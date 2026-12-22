@@ -350,6 +350,7 @@ fn handle_standard_mode(
         KeyCode::Char('l') if ctrl => app.toggle_line_numbers(),
         KeyCode::Char('z') if alt => app.toggle_wrap(),
         KeyCode::Char('h') if ctrl => app.toggle_header(),
+        KeyCode::Char('m') if alt => app.toggle_centered(),
         KeyCode::F(12) => app.toggle_debug(),
         KeyCode::Char(c) if accepts_text_input(key.modifiers) => app.insert_char(c),
         KeyCode::Backspace => app.delete_char(),
@@ -486,6 +487,7 @@ fn handle_vim_normal_mode(
         KeyCode::Char('W') => app.toggle_wrap(),
         KeyCode::Char('N') => app.toggle_line_numbers(),
         KeyCode::Char('H') => app.toggle_header(),
+        KeyCode::Char('M') => app.toggle_centered(),
         KeyCode::F(12) => app.toggle_debug(),
         _ => {}
     }

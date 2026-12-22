@@ -36,6 +36,7 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `D` | Delete to end of line |
 | `J` | Join lines |
 | `W` / `N` / `H` | Toggle wrap/line numbers/header |
+| `M` | Toggle the centered column |
 | `?` / `F1` | Toggle help |
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
@@ -78,6 +79,7 @@ Direct input without modal switching.
 | `Enter` | New line |
 | `Option+z` | Toggle wrap |
 | `Ctrl+l` / `Ctrl+h` | Toggle line numbers/header |
+| `Alt+m` | Toggle the centered column |
 | `?` / `F1` | Toggle help |
 | `Ctrl+s` | Save |
 | `Ctrl+r` | Refresh rates |
@@ -126,6 +128,7 @@ keybinding_mode = "vim"   # "vim" or "standard"
 wrap_mode = false
 show_line_numbers = false
 show_header = false
+centered = false          # On a terminal wider than 100 columns, center the interface
 # decimals = 4          # Optional display precision, 0–28 decimal places
 # autosave_on_quit = true  # Save on quit instead of asking (TUI only)
 # delete_without_confirmation = true  # Delete from the documents popup without asking (TUI only)

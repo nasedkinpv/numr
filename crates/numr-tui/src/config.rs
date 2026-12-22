@@ -43,6 +43,8 @@ pub struct Preferences {
     pub wrap_mode: bool,
     pub show_line_numbers: bool,
     pub show_header: bool,
+    /// On a wide terminal, center the interface in a column instead of filling the width.
+    pub centered: bool,
     pub debug_mode: bool,
     /// Save a modified document on quit instead of asking for confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -192,6 +194,7 @@ mod tests {
                 wrap_mode: true,
                 show_line_numbers: true,
                 show_header: true,
+                centered: true,
                 debug_mode: true,
                 decimals: Some(DecimalPlaces::new(4).unwrap()),
                 autosave_on_quit: true,
@@ -245,6 +248,7 @@ wrap_mode = true
         // Other preferences should be defaults
         assert!(!config.preferences.show_line_numbers);
         assert!(!config.preferences.show_header);
+        assert!(!config.preferences.centered);
         assert!(!config.preferences.debug_mode);
         // Files should be default
         assert!(config.files.default_path.is_none());
@@ -267,6 +271,7 @@ wrap_mode = true
         assert!(!config.preferences.wrap_mode);
         assert!(!config.preferences.show_line_numbers);
         assert!(!config.preferences.show_header);
+        assert!(!config.preferences.centered);
         assert!(!config.preferences.debug_mode);
         assert!(!config.preferences.autosave_on_quit);
         assert!(!config.preferences.open_at_end);

@@ -29,9 +29,8 @@ use numr_editor::TokenType;
 /// Maximum width for the results column (characters)
 const MAX_RESULT_WIDTH: u16 = 40;
 
-/// Widest text column. On a wide terminal the results stay next to the text
-/// instead of moving to the far edge.
-const MAX_TEXT_WIDTH: u16 = 80;
+/// Width of the interface when it is centered on a wide terminal
+const CENTERED_WIDTH: u16 = 100;
 
 /// Estimated width of hints section for layout calculations
 const HINTS_WIDTH_ESTIMATE: u16 = 53;
@@ -48,6 +47,15 @@ fn line_number_width(app: &App) -> u16 {
         app.lines().len().to_string().len() as u16 + 1
     } else {
         0
+    }
+}
+
+/// The part of the terminal the interface takes: all of it, or a centered column.
+fn interface_area(app: &App, area: Rect) -> Rect {
+    if app.centered {
+        area.centered_horizontally(Constraint::Length(CENTERED_WIDTH))
+    } else {
+        area
     }
 }
 
@@ -68,10 +76,6 @@ fn columns(app: &App, area: Rect) -> [Rect; 3] {
     let gap = if app.wrap_mode { 2 } else { 4 };
     let numbers = line_number_width(app);
     let results = result_column_width(app, area) + gap;
-    let area = Rect {
-        width: area.width.min(numbers + MAX_TEXT_WIDTH + results),
-        ..area
-    };
     Layout::horizontal([
         Constraint::Length(numbers),
         Constraint::Fill(1),
@@ -81,14 +85,14 @@ fn columns(app: &App, area: Rect) -> [Rect; 3] {
 }
 
 pub fn viewport_dimensions(app: &App, area: Rect) -> (usize, usize) {
-    let [_, main_area, _, _] = regions(app, area);
+    let [_, main_area, _, _] = regions(app, interface_area(app, area));
     let [_, input_area, _] = columns(app, main_area);
     (input_area.width as usize, input_area.height as usize)
 }
 
 /// Main draw function
 pub fn draw(frame: &mut Frame, app: &App) {
-    let area = frame.area();
+    let area = interface_area(app, frame.area());
     let [header_area, main_area, debug_area, footer_area] = regions(app, area);
 
     if app.show_header {
@@ -114,15 +118,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_footer(frame, footer_area, app, result_column_width(app, area) + 4);
 
     if app.show_help {
-        draw_help_popup(frame, area, app.help_scroll, app.keybinding_mode);
+        draw_help_popup(frame, frame.area(), app.help_scroll, app.keybinding_mode);
     }
 
     if let Some(picker) = &app.picker {
-        draw_picker_popup(frame, area, picker, app.path());
+        draw_picker_popup(frame, frame.area(), picker, app.path());
     }
 
     if app.show_quit_confirmation {
-        draw_quit_popup(frame, area);
+        draw_quit_popup(frame, frame.area());
     }
 }
 
@@ -794,20 +798,22 @@ mod tests {
     }
 
     #[test]
-    fn separators_span_both_columns_and_results_stay_near_the_text() {
-        for wrap_mode in [false, true] {
+    fn the_interface_fills_the_width_or_a_centered_column() {
+        for (wrap_mode, centered) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut terminal = Terminal::new(TestBackend::new(200, 6)).unwrap();
             let mut app = App::default();
             app.wrap_mode = wrap_mode;
-            app.set_lines_for_test(vec!["# --- Home".into(), "Item 1: 5".into()]);
+            app.centered = centered;
+            app.set_lines_for_test(vec!["# --- Home".into(), "Item 1: $5".into()]);
             let (width, height) = viewport_dimensions(&app, Rect::new(0, 0, 200, 6));
             app.set_viewport_size(width, height);
-            assert_eq!(width, usize::from(MAX_TEXT_WIDTH));
+            let (left, right) = if centered { (50, 150) } else { (0, 200) };
 
             let mut rows = |app: &App| -> Vec<String> {
                 terminal.draw(|frame| draw(frame, app)).unwrap();
                 let buffer = terminal.backend().buffer();
-                (0..2)
+                [0, 1, 5]
+                    .into_iter()
                     .map(|y| {
                         (0..200)
                             .map(|x| buffer.cell((x, y)).unwrap().symbol())
@@ -825,8 +831,15 @@ mod tests {
             let shown = rows(&app);
             assert!(shown[0].contains("Home ───"), "{}", shown[0]);
             assert!(!shown[0].contains('#'));
-            assert!(shown[1].ends_with(" 5"));
-            assert_eq!(shown[0].chars().count(), shown[1].chars().count());
+            assert!(shown[1].ends_with("$5.00"));
+            // Text, results, rule and footer share both edges.
+            for row in &shown {
+                assert_eq!(row.chars().count(), right, "{row}");
+            }
+            for (row, start) in shown.iter().zip(["Home", "Item", " NORMAL"]) {
+                assert!(row[left..].starts_with(start), "{row}");
+                assert!(row[..left].trim().is_empty());
+            }
         }
     }
 }

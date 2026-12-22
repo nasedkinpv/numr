@@ -76,6 +76,7 @@ pub struct App {
     pub help_scroll: usize,
     pub show_line_numbers: bool,
     pub show_header: bool,
+    pub centered: bool,
     pub show_quit_confirmation: bool,
     load_failed: bool,
     /// Documents popup (Ctrl+O), when open
@@ -97,6 +98,7 @@ impl App {
         let wrap_mode = config.preferences.wrap_mode;
         let show_line_numbers = config.preferences.show_line_numbers;
         let show_header = config.preferences.show_header;
+        let centered = config.preferences.centered;
         let debug_mode = config.preferences.debug_mode;
 
         let mut app = Self {
@@ -108,6 +110,7 @@ impl App {
             wrap_mode,
             show_line_numbers,
             show_header,
+            centered,
             debug_mode,
             ..Self::default()
         };
@@ -204,6 +207,7 @@ impl App {
         self.config.preferences.wrap_mode = self.wrap_mode;
         self.config.preferences.show_line_numbers = self.show_line_numbers;
         self.config.preferences.show_header = self.show_header;
+        self.config.preferences.centered = self.centered;
         self.config.preferences.debug_mode = self.debug_mode;
         if let Err(error) = self.config.save() {
             self.set_status(&format!("Config error: {error}"));
@@ -347,6 +351,12 @@ impl App {
     /// Toggle header visibility
     pub fn toggle_header(&mut self) {
         self.show_header = !self.show_header;
+        self.save_config();
+    }
+
+    /// Toggle between the full width and a centered column
+    pub fn toggle_centered(&mut self) {
+        self.centered = !self.centered;
         self.save_config();
     }
 
@@ -650,6 +660,7 @@ impl Default for App {
             help_scroll: 0,
             show_line_numbers: false,
             show_header: false,
+            centered: false,
             show_quit_confirmation: false,
             load_failed: false,
             picker: None,
