@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::documents::Library;
+use crate::documents::{same_file, Library};
 
 /// A row of the popup.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +70,7 @@ impl Picker {
         let mut entries: Vec<PickerEntry> = match self.library.list() {
             Ok(entries) => entries
                 .into_iter()
-                .filter(|entry| Some(entry.path.as_path()) != start)
+                .filter(|entry| !start.is_some_and(|start| same_file(&entry.path, start)))
                 .map(|entry| PickerEntry {
                     name: entry.name,
                     path: entry.path,

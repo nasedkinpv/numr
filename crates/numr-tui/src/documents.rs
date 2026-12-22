@@ -25,6 +25,11 @@ pub fn docs_dir() -> Option<PathBuf> {
     ProjectDirs::from("", "", "numr").map(|dirs| dirs.config_dir().join("docs"))
 }
 
+/// Whether two paths, possibly spelled differently, name the same file.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 #[derive(Debug)]
 pub enum LibraryError {
     /// The name cannot be used for a document file

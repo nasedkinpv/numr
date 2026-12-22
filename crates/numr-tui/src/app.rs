@@ -190,7 +190,15 @@ impl Document {
 
     /// Switch to another file. On a load error nothing changes: the previous
     /// file stays open, so a later save cannot overwrite the unreadable one.
+    /// A missing file opens empty, as at startup, and is created on save.
     pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        if is_new_file(&path) {
+            self.path = Some(path);
+            self.lines = vec![String::new()];
+            self.refresh_results();
+            self.dirty = false;
+            return Ok(());
+        }
         let previous = self.path.replace(path);
         let result = self.load();
         if result.is_err() {
@@ -719,6 +727,12 @@ impl Default for ViewState {
     }
 }
 
+/// Only a missing destination is new. A dangling symlink or an inaccessible
+/// file must not be silently replaced on save.
+fn is_new_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 /// What a document operation does with unsaved changes of the open document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsavedChanges {
@@ -826,11 +840,7 @@ impl App {
         }
 
         if let Some(path) = app.document.path() {
-            // Only a missing destination is new. A dangling symlink or an
-            // inaccessible file must not be silently replaced on quit.
-            let new_file =
-                fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            if !new_file && app.load().is_err() {
+            if !is_new_file(path) && app.load().is_err() {
                 app.load_failed = true;
                 app.set_status("Load failed");
             }
@@ -1333,7 +1343,7 @@ impl App {
         path: PathBuf,
         unsaved: UnsavedChanges,
     ) -> Result<(), DocumentError> {
-        if self.document.path() == Some(path.as_path()) {
+        if self.is_open(&path) {
             return Ok(());
         }
         self.check_unsaved(unsaved)?;
@@ -1381,8 +1391,9 @@ impl App {
         path: &Path,
         name: &str,
     ) -> Result<PathBuf, DocumentError> {
+        let open = self.is_open(path);
         let renamed = library.rename(path, name)?;
-        if self.document.path() == Some(path) {
+        if open {
             self.document.path = Some(renamed.clone());
         }
         Ok(renamed)
@@ -1391,11 +1402,17 @@ impl App {
     /// Delete a document of `library`. The open document cannot be deleted:
     /// open another one first.
     pub fn delete_document(&mut self, library: &Library, path: &Path) -> Result<(), DocumentError> {
-        if self.document.path() == Some(path) {
+        if self.is_open(path) {
             return Err(DocumentError::Open);
         }
         library.delete(path)?;
         Ok(())
+    }
+
+    fn is_open(&self, path: &Path) -> bool {
+        self.document
+            .path()
+            .is_some_and(|open| documents::same_file(open, path))
     }
 
     fn check_unsaved(&self, unsaved: UnsavedChanges) -> Result<(), DocumentError> {
@@ -1631,7 +1648,7 @@ impl App {
             return;
         };
         self.set_picker_mode(PickerMode::Browse);
-        if self.document.path() == Some(path) {
+        if self.is_open(path) {
             // Deleting the open document drops its changes: go back to the start document.
             let Some(start) = self.start_path.clone() else {
                 return self.picker_message("Open another document first");
@@ -2377,6 +2394,52 @@ mod tests {
         type_text(&mut app, "budget");
         app.picker_delete();
         assert!(!budget.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_never_saved_start_document_can_be_reopened() {
+        let directory = temporary_directory("never-saved-start");
+        let library = Library::new(directory.join("docs"));
+        let start = directory.join("default.numr");
+        let mut app = App::new(Some(start.clone()), Config::default());
+        app.insert_char('1');
+        let budget = app.save_document_as(&library, "budget").unwrap();
+
+        app.open_document(start.clone(), UnsavedChanges::Refuse)
+            .unwrap();
+        assert_eq!(app.lines(), [""]);
+        assert!(!start.exists(), "opening does not create the file");
+
+        // Deleting the open document returns to the missing start document.
+        app.open_document(budget.clone(), UnsavedChanges::Refuse)
+            .unwrap();
+        app.open_picker_in(library);
+        app.picker_move(1);
+        app.picker_delete();
+        app.picker_confirm();
+        assert!(!budget.exists());
+        assert_eq!(app.path(), Some(start.as_path()));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_document_opened_through_another_path_is_listed_once_and_protected() {
+        let directory = temporary_directory("alias-path");
+        let library = Library::new(directory.join("docs"));
+        let budget = library.write_new("budget", b"1\n").unwrap();
+        let alias = directory.join("docs/../docs/budget.numr");
+        let mut app = App::new(Some(alias), Config::default());
+
+        app.open_picker_in(library.clone());
+        let entries = &app.picker.as_ref().unwrap().entries;
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].is_start);
+        assert!(matches!(
+            app.delete_document(&library, &budget),
+            Err(DocumentError::Open)
+        ));
+        assert!(budget.exists());
         fs::remove_dir_all(directory).unwrap();
     }
 }
