@@ -133,15 +133,11 @@ impl From<&ApiConfig> for FetchConfig {
     fn from(config: &ApiConfig) -> Self {
         Self {
             fiat_rates_url: config.fiat_rates_url.clone(),
-            fiat_rates_fallback_url: config
-                .fiat_rates_fallback_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|url| !url.is_empty())
-                .map(str::to_string),
+            fiat_rates_fallback_url: config.fiat_rates_fallback_url.clone(),
             crypto_rates_url: config.crypto_rates_url.clone(),
             coingecko_api_key: config.keys.coingecko_api_key.clone(),
         }
+        .normalized()
     }
 }
 
@@ -314,6 +310,15 @@ wrap_mode = true
             let fetch: FetchConfig = (&parsed.api).into();
             assert!(fetch.fiat_rates_fallback_url.is_none(), "{value}");
         }
+    }
+
+    #[test]
+    fn blank_api_settings_mean_not_set() {
+        let parsed: Config = toml::from_str(
+            "[api]\nfiat_rates_url = \"\"\ncrypto_rates_url = \" \"\n[api.keys]\ncoingecko_api_key = \"\"\n",
+        )
+        .unwrap();
+        assert_eq!(FetchConfig::from(&parsed.api), FetchConfig::default());
     }
 
     #[test]

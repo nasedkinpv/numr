@@ -372,33 +372,15 @@ impl<'a> JsonRpcHandler<'a> {
     }
 
     fn reload_rates(&mut self) -> Result<Value, RpcFailure> {
-        match self
-            .runtime
-            .block_on(numr_core::fetch_rates_with_config(&self.fetch_config))
-        {
-            Ok(result) => {
-                self.engine
-                    .apply_raw_rates(&result.rates)
-                    .map_err(|error| {
-                        RpcFailure::new(SERVER_ERROR, "Server error")
-                            .with_data(format!("rejected exchange rates: {error}"))
-                    })?;
-                let mut warnings = result.warning.into_iter().collect::<Vec<_>>();
-                if let Err(error) = self.engine.save_rates_to_cache(&result.rates) {
-                    warnings.push(format!(
-                        "failed to persist the exchange-rate cache: {error}"
-                    ));
-                }
-                let message = if warnings.is_empty() {
-                    "Rates reloaded".to_string()
-                } else {
-                    format!("Rates reloaded ({})", warnings.join("; "))
-                };
-                Ok(serde_json::json!({"message": message}))
-            }
-            Err(error) => Err(RpcFailure::new(SERVER_ERROR, "Server error")
-                .with_data(format!("failed to fetch exchange rates: {error}"))),
-        }
+        let warnings =
+            crate::rates::refresh_rates(self.engine, self.runtime, &self.fetch_config)
+                .map_err(|error| RpcFailure::new(SERVER_ERROR, "Server error").with_data(error))?;
+        let message = if warnings.is_empty() {
+            "Rates reloaded".to_string()
+        } else {
+            format!("Rates reloaded ({})", warnings.join("; "))
+        };
+        Ok(serde_json::json!({"message": message}))
     }
 }
 

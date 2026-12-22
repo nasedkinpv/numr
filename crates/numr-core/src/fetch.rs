@@ -35,6 +35,22 @@ impl Default for FetchConfig {
     }
 }
 
+impl FetchConfig {
+    /// Clean up user-supplied settings: values are trimmed and a blank one means "not
+    /// set", so an emptied key in `config.toml` never produces a bogus request.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        let set = |value: String| Some(value.trim().to_string()).filter(|v| !v.is_empty());
+        let defaults = Self::default();
+        Self {
+            fiat_rates_url: set(self.fiat_rates_url).unwrap_or(defaults.fiat_rates_url),
+            fiat_rates_fallback_url: self.fiat_rates_fallback_url.and_then(set),
+            crypto_rates_url: set(self.crypto_rates_url).unwrap_or(defaults.crypto_rates_url),
+            coingecko_api_key: self.coingecko_api_key.and_then(set),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct FiatRatesResponse {
     rates: HashMap<String, Decimal>,

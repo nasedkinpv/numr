@@ -19,6 +19,7 @@ use std::fs;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -140,31 +141,17 @@ impl RateCache {
         ProjectDirs::from("", "", "numr").map(|dirs| dirs.config_dir().join("rates.json"))
     }
 
-    /// Load rates from file cache if not expired (native only)
-    /// Returns Some(()) if cache was loaded, None if expired or missing
+    /// Load rates from the file cache and return their age (native only)
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_from_file(&mut self) -> Result<bool, RateError> {
+    pub fn load_from_file(&mut self) -> Result<Option<Duration>, RateError> {
         let path = Self::cache_path().ok_or(RateError::CacheLocationUnavailable)?;
         self.load_from_path(&path)
     }
 
-    /// Load a cache from an explicit path. Useful for deterministic adapters and tests.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_from_path(&mut self, path: &Path) -> Result<bool, RateError> {
-        Ok(self.load_from_path_with_age(path)?.is_some())
-    }
-
-    /// Load rates from file cache and return their age in seconds (native only)
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_from_file_with_age(&mut self) -> Result<Option<u64>, RateError> {
-        let path = Self::cache_path().ok_or(RateError::CacheLocationUnavailable)?;
-        self.load_from_path_with_age(&path)
-    }
-
-    /// Load a cache from an explicit path and return its age in seconds.
+    /// Load a cache from an explicit path and return its age.
     /// Returns None when the cache is missing, expired or predates a registry currency.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_from_path_with_age(&mut self, path: &Path) -> Result<Option<u64>, RateError> {
+    pub fn load_from_path(&mut self, path: &Path) -> Result<Option<Duration>, RateError> {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -188,12 +175,12 @@ impl RateCache {
         }
 
         self.apply_raw_rates(&cached.rates)?;
-        Ok(Some(now - cached.timestamp))
+        Ok(Some(Duration::from_secs(now - cached.timestamp)))
     }
 
-    /// Load rates from file cache (WASM stub - always returns None)
+    /// Load rates from file cache (WASM stub - always unsupported)
     #[cfg(target_arch = "wasm32")]
-    pub fn load_from_file(&mut self) -> Result<bool, RateError> {
+    pub fn load_from_file(&mut self) -> Result<Option<Duration>, RateError> {
         Err(RateError::UnsupportedPlatform)
     }
 
@@ -411,7 +398,7 @@ mod tests {
             })
             .unwrap();
             fs::write(&path, content).unwrap();
-            assert!(!RateCache::new().load_from_path(&path).unwrap());
+            assert!(RateCache::new().load_from_path(&path).unwrap().is_none());
         }
         fs::remove_file(path).unwrap();
     }
@@ -441,9 +428,9 @@ mod tests {
             .apply_raw_rates(&HashMap::from([("BTC".to_string(), Decimal::ONE)]))
             .unwrap();
         assert!(cache.snapshot.crypto);
-        let age = cache.load_from_path_with_age(&path).unwrap();
+        let age = cache.load_from_path(&path).unwrap();
         assert!(cache.snapshot.fiat && !cache.snapshot.crypto);
-        assert!(matches!(age, Some(30..=31)));
+        assert!(matches!(age.map(|age| age.as_secs()), Some(30..=31)));
 
         for missing in ["TON", "THB"] {
             write(
@@ -453,7 +440,7 @@ mod tests {
                     .collect(),
             );
             assert_eq!(
-                RateCache::new().load_from_path_with_age(&path).unwrap(),
+                RateCache::new().load_from_path(&path).unwrap(),
                 None,
                 "missing {missing}"
             );
@@ -465,7 +452,7 @@ mod tests {
             format!(r#"{{"timestamp":{now},"rates":{{"EUR":1}}}}"#),
         )
         .unwrap();
-        assert!(!RateCache::new().load_from_path(&path).unwrap());
+        assert!(RateCache::new().load_from_path(&path).unwrap().is_none());
         fs::remove_file(path).unwrap();
     }
 
@@ -507,7 +494,7 @@ mod tests {
             }
             assert_eq!(actual, permissions);
             assert_eq!(mode(&directory), 0o755);
-            assert!(RateCache::new().load_from_path(&path).unwrap());
+            assert!(RateCache::new().load_from_path(&path).unwrap().is_some());
         }
         fs::remove_dir_all(directory).unwrap();
     }
@@ -519,7 +506,7 @@ mod tests {
             let rates = HashMap::from([("EUR".to_string(), Decimal::ONE)]);
             let path = Path::new("rates.json");
             RateCache::new().save_to_path(path, &rates).unwrap();
-            assert!(RateCache::new().load_from_path(path).unwrap());
+            assert!(RateCache::new().load_from_path(path).unwrap().is_some());
             return;
         }
         let directory = temporary_cache_path("relative").with_extension("");
@@ -573,7 +560,7 @@ mod tests {
         rates.insert("EUR".to_string(), Decimal::new(92, 2));
         RateCache::new().save_to_path(&path, &rates).unwrap();
 
-        assert!(RateCache::new().load_from_path(&path).unwrap());
+        assert!(RateCache::new().load_from_path(&path).unwrap().is_some());
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -589,7 +576,7 @@ mod tests {
         cache.save_to_path(&path, &second).unwrap();
 
         let mut loaded = RateCache::new();
-        assert!(loaded.load_from_path(&path).unwrap());
+        assert!(loaded.load_from_path(&path).unwrap().is_some());
         assert_eq!(
             loaded.get_rate(Currency::USD, Currency::EUR),
             Some(Decimal::new(85, 2))

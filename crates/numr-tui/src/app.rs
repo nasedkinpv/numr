@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
 use crate::persistence::atomic_write;
 use numr_core::{
-    refresh::RefreshPolicy, Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value,
+    refresh::RefreshState, Decimal, DisplayOptions, Engine, FetchConfig, RateError, Value,
 };
 use numr_editor::char_to_byte_idx;
 use std::collections::{HashMap, HashSet};
@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 pub(crate) const STATUS_SAVED: &str = "Saved";
 pub(crate) const STATUS_RATES_UNAVAILABLE: &str = "Rates unavailable";
 
-/// Timeout for "Saved" status message (milliseconds)
-const STATUS_SAVED_TIMEOUT_MS: u128 = 1500;
+/// Timeout for "Saved" status message
+const STATUS_SAVED_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Timeout for general status messages (milliseconds)
-const STATUS_TIMEOUT_MS: u128 = 3000;
+/// Timeout for general status messages
+const STATUS_TIMEOUT: Duration = Duration::from_millis(3000);
 
 /// Horizontal scroll margin (keep cursor this many chars from edge)
 const CURSOR_MARGIN: usize = 5;
@@ -197,9 +197,9 @@ impl Document {
         Ok(())
     }
 
-    /// Load the rate cache, returning the age in seconds of the loaded rates.
-    pub fn load_rates_from_cache(&mut self) -> Result<Option<u64>, RateError> {
-        let age = self.engine.load_rates_from_cache_with_age()?;
+    /// Load the rate cache, returning the age of the loaded rates.
+    pub fn load_rates_from_cache(&mut self) -> Result<Option<Duration>, RateError> {
+        let age = self.engine.load_rates_from_cache()?;
         if age.is_some() {
             self.refresh_results();
         }
@@ -711,10 +711,8 @@ pub struct App {
     pub wrap_mode: bool,
     pub fetch_status: FetchStatus,
     pub fetch_start: Option<Instant>,
-    /// When the rates in use were fetched (from the network or the cache)
-    pub rates_updated_at: Option<Instant>,
-    /// Last failed automatic fetch, to pace retries while offline
-    pub last_rate_failure: Option<Instant>,
+    /// Freshness of the rates in use and pacing of retries while offline
+    rate_refresh: RefreshState,
     pub status_message: Option<String>,
     pub status_start: Option<Instant>,
     pub show_help: bool,
@@ -756,10 +754,7 @@ impl App {
         app.document.refresh_results();
 
         match app.document.load_rates_from_cache() {
-            Ok(age) => {
-                app.rates_updated_at =
-                    age.and_then(|age| Instant::now().checked_sub(Duration::from_secs(age)));
-            }
+            Ok(age) => app.rate_refresh = RefreshState::from_cache_age(age),
             Err(error) => app.set_status(&format!("Rates cache error: {error}")),
         }
 
@@ -874,22 +869,24 @@ impl App {
         self.status_start = Some(Instant::now());
     }
 
-    /// Clear status message if it has expired
-    /// "Saved" expires after STATUS_SAVED_TIMEOUT_MS, others after STATUS_TIMEOUT_MS
+    /// Time until the status message expires; None when there is no message.
+    fn status_remaining(&self) -> Option<Duration> {
+        let timeout = if self.status_message.as_deref()? == STATUS_SAVED {
+            STATUS_SAVED_TIMEOUT
+        } else {
+            STATUS_TIMEOUT
+        };
+        Some(timeout.saturating_sub(self.status_start?.elapsed()))
+    }
+
+    /// Clear the status message if it has expired.
     pub fn clear_status_if_expired(&mut self) -> bool {
-        if let (Some(start), Some(msg)) = (self.status_start, &self.status_message) {
-            let timeout_ms = if msg == STATUS_SAVED {
-                STATUS_SAVED_TIMEOUT_MS
-            } else {
-                STATUS_TIMEOUT_MS
-            };
-            if start.elapsed().as_millis() >= timeout_ms {
-                self.status_message = None;
-                self.status_start = None;
-                return true;
-            }
+        let expired = self.status_remaining() == Some(Duration::ZERO);
+        if expired {
+            self.status_message = None;
+            self.status_start = None;
         }
-        false
+        expired
     }
 
     /// Whether time alone can change the next rendered frame.
@@ -899,12 +896,8 @@ impl App {
 
     /// Time until the shared refresh policy wants new rates for this document.
     fn rates_next_check(&self) -> Option<Duration> {
-        RefreshPolicy::default().next_check_for_snapshot(
-            self.document.engine.rate_needs(),
-            self.document.engine.rate_snapshot(),
-            self.rates_updated_at.map(|at| at.elapsed()),
-            self.last_rate_failure.map(|at| at.elapsed()),
-        )
+        let engine = &self.document.engine;
+        self.rate_refresh.next_check(engine, engine.rate_needs())
     }
 
     /// Whether an automatic rate fetch should start now: nothing is in flight and the
@@ -920,16 +913,16 @@ impl App {
         if !engine.rate_snapshot().covers(engine.rate_needs()) {
             return None;
         }
-        self.rates_updated_at.map(|at| at.elapsed().as_secs() / 60)
+        self.rate_refresh.age().map(|age| age.as_secs() / 60)
     }
 
     /// Duration until the rates age label changes, the rates expire or a retry is allowed.
     fn rates_wakeup(&self) -> Option<Duration> {
         let minute = Duration::from_secs(60);
-        let next_minute = self.rates_updated_at.map(|at| {
-            let elapsed = at.elapsed();
-            minute - Duration::from_nanos((elapsed.as_nanos() % minute.as_nanos()) as u64)
-        });
+        let next_minute = self
+            .rate_refresh
+            .age()
+            .map(|age| minute - Duration::from_nanos((age.as_nanos() % minute.as_nanos()) as u64));
         // While a fetch runs the policy still reports "due"; the fetch result wakes us.
         let due = (self.fetch_status != FetchStatus::Fetching)
             .then(|| self.rates_next_check())
@@ -945,18 +938,7 @@ impl App {
         let animation = self
             .has_active_animation()
             .then_some(Duration::from_millis(80));
-        let status =
-            self.status_start
-                .zip(self.status_message.as_deref())
-                .map(|(start, message)| {
-                    let timeout_ms = if message == STATUS_SAVED {
-                        STATUS_SAVED_TIMEOUT_MS
-                    } else {
-                        STATUS_TIMEOUT_MS
-                    };
-                    Duration::from_millis(timeout_ms as u64).saturating_sub(start.elapsed())
-                });
-        [animation, status, self.rates_wakeup()]
+        [animation, self.status_remaining(), self.rates_wakeup()]
             .into_iter()
             .flatten()
             .min()
@@ -1251,8 +1233,7 @@ impl App {
                     None
                 };
                 self.fetch_status = FetchStatus::Success;
-                self.rates_updated_at = Some(Instant::now());
-                self.last_rate_failure = None;
+                self.rate_refresh.succeeded();
                 match (fetch_result.warning.as_deref(), cache_error) {
                     (Some(warning), Some(error)) => {
                         self.set_status(&format!("Rates partial: {warning}; cache: {error}"));
@@ -1268,7 +1249,7 @@ impl App {
             }
             Err(e) => {
                 self.fetch_status = FetchStatus::Error(e);
-                self.last_rate_failure = Some(Instant::now());
+                self.rate_refresh.failed();
                 self.set_status(STATUS_RATES_UNAVAILABLE);
             }
         }
@@ -1287,8 +1268,7 @@ impl Default for App {
             wrap_mode: false,
             fetch_status: FetchStatus::Idle,
             fetch_start: None,
-            rates_updated_at: None,
-            last_rate_failure: None,
+            rate_refresh: RefreshState::default(),
             status_message: None,
             status_start: None,
             show_help: false,
@@ -1694,7 +1674,7 @@ mod tests {
         app.set_lines_for_test(vec!["1 BTC in EUR".to_string()]);
         assert_eq!(app.rates_age_minutes(), None);
         assert!(!app.rates_refresh_due());
-        app.rates_updated_at = Instant::now().checked_sub(Duration::from_secs(61));
+        app.rate_refresh.updated_at = Instant::now().checked_sub(Duration::from_secs(61));
         assert!(app.rates_refresh_due());
         app.set_lines_for_test(vec!["1 EUR in USD".to_string()]);
         assert!(!app.rates_refresh_due());
@@ -1706,16 +1686,16 @@ mod tests {
         let mut app = App::default();
         app.set_lines_for_test(vec!["1 EUR in USD".to_string()]);
         let previous = Instant::now().checked_sub(Duration::from_secs(3700));
-        app.rates_updated_at = previous;
+        app.rate_refresh.updated_at = previous;
         assert!(app.rates_refresh_due());
         app.update_rates(Ok(numr_core::FetchResult {
             rates: HashMap::from([("EUR".to_string(), Decimal::ZERO)]),
             warning: None,
         }));
         assert!(matches!(app.fetch_status, FetchStatus::Error(_)));
-        assert_eq!(app.rates_updated_at, previous);
+        assert_eq!(app.rate_refresh.updated_at, previous);
         assert!(!app.rates_refresh_due());
-        app.last_rate_failure = Instant::now().checked_sub(Duration::from_secs(61));
+        app.rate_refresh.failed_at = Instant::now().checked_sub(Duration::from_secs(61));
         assert!(app.rates_refresh_due());
     }
 
@@ -1740,7 +1720,7 @@ mod tests {
         assert!(!app.rates_refresh_due(), "fresh rates");
         assert_eq!(app.rates_age_minutes(), Some(0));
 
-        app.rates_updated_at = minutes(20);
+        app.rate_refresh.updated_at = minutes(20);
         assert!(
             !app.rates_refresh_due(),
             "fiat rates stay fresh for an hour"
@@ -1758,7 +1738,7 @@ mod tests {
         app.fetch_status = FetchStatus::Idle;
         app.update_rates(Err("offline".to_string()));
         assert!(!app.rates_refresh_due(), "recent failure pauses retries");
-        let retry = RefreshPolicy::default().retry_after_failure;
+        let retry = numr_core::refresh::RefreshPolicy::default().retry_after_failure;
         assert!(app.next_wakeup().is_some_and(|d| d <= retry));
     }
 

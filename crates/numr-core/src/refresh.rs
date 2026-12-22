@@ -1,11 +1,11 @@
-//! Provider-independent exchange-rate refresh policy for native adapters.
+//! Provider-independent exchange-rate refresh rules for native adapters.
 //!
-//! The policy is pure: it never reads the clock, performs I/O or touches an
-//! [`Engine`](crate::Engine). Adapters measure ages, detect which kinds of rates
-//! a document needs, and schedule fetches; the policy only answers whether a
-//! refresh is due and when to look again.
+//! [`RefreshPolicy`] is pure: it never reads the clock, performs I/O or touches an
+//! [`Engine`]. [`RefreshState`] remembers when rates arrived or failed to and applies
+//! the policy to an engine. Adapters only schedule and perform the fetches.
 
-use std::time::Duration;
+use crate::Engine;
+use std::time::{Duration, Instant};
 
 /// Which kinds of exchange rates a document needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,8 +77,7 @@ impl Default for RefreshPolicy {
 
 impl RefreshPolicy {
     /// Maximum age of the rates for these needs; None when no rates are needed.
-    #[must_use]
-    pub fn max_age(&self, needs: RateNeeds) -> Option<Duration> {
+    fn max_age(&self, needs: RateNeeds) -> Option<Duration> {
         match (needs.fiat, needs.crypto) {
             (_, true) => Some(self.crypto_max_age.min(self.fiat_max_age)),
             (true, false) => Some(self.fiat_max_age),
@@ -86,22 +85,9 @@ impl RefreshPolicy {
         }
     }
 
-    /// Whether to fetch now. `rates_age` is None when no live rates are loaded;
-    /// `since_failure` is the time since the last failed fetch, if any.
-    #[must_use]
-    pub fn is_due(
-        &self,
-        needs: RateNeeds,
-        rates_age: Option<Duration>,
-        since_failure: Option<Duration>,
-    ) -> bool {
-        self.next_check(needs, rates_age, since_failure) == Some(Duration::ZERO)
-    }
-
     /// A missing family is a failed attempt, not a refresh. The snapshot age
     /// also preserves the retry delay when a partial file is loaded on restart.
-    #[must_use]
-    pub fn next_check_for_snapshot(
+    fn next_check_for_snapshot(
         &self,
         needs: RateNeeds,
         snapshot: RateNeeds,
@@ -116,8 +102,9 @@ impl RefreshPolicy {
     }
 
     /// Time until a refresh becomes due, or None when these needs never require one.
-    #[must_use]
-    pub fn next_check(
+    /// `rates_age` is None when no live rates are loaded; `since_failure` is the time
+    /// since the last failed fetch, if any.
+    fn next_check(
         &self,
         needs: RateNeeds,
         rates_age: Option<Duration>,
@@ -132,9 +119,91 @@ impl RefreshPolicy {
     }
 }
 
+/// When live rates last arrived and when a fetch last failed.
+#[derive(Debug, Clone, Default)]
+pub struct RefreshState {
+    pub updated_at: Option<Instant>,
+    pub failed_at: Option<Instant>,
+}
+
+impl RefreshState {
+    /// Start from the age reported by [`Engine::load_rates_from_cache`].
+    #[must_use]
+    pub fn from_cache_age(age: Option<Duration>) -> Self {
+        Self {
+            updated_at: age.and_then(|age| Instant::now().checked_sub(age)),
+            failed_at: None,
+        }
+    }
+
+    /// Record rates the engine accepted.
+    pub fn succeeded(&mut self) {
+        self.updated_at = Some(Instant::now());
+        self.failed_at = None;
+    }
+
+    /// Record a failed fetch or rejected rates; the loaded rates keep their age.
+    pub fn failed(&mut self) {
+        self.failed_at = Some(Instant::now());
+    }
+
+    /// Age of the loaded live rates.
+    #[must_use]
+    pub fn age(&self) -> Option<Duration> {
+        self.updated_at.map(|at| at.elapsed())
+    }
+
+    /// Time until `engine` should get new rates for `needs`, or None if it never should.
+    #[must_use]
+    pub fn next_check(&self, engine: &Engine, needs: RateNeeds) -> Option<Duration> {
+        RefreshPolicy::default().next_check_for_snapshot(
+            needs,
+            engine.rate_snapshot(),
+            self.age(),
+            self.failed_at.map(|at| at.elapsed()),
+        )
+    }
+
+    /// Whether to fetch now.
+    #[must_use]
+    pub fn is_due(&self, engine: &Engine, needs: RateNeeds) -> bool {
+        self.next_check(engine, needs) == Some(Duration::ZERO)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl RefreshPolicy {
+        fn is_due(
+            &self,
+            needs: RateNeeds,
+            age: Option<Duration>,
+            failure: Option<Duration>,
+        ) -> bool {
+            self.next_check(needs, age, failure) == Some(Duration::ZERO)
+        }
+    }
+
+    #[test]
+    fn state_tracks_success_failure_and_cache_age() {
+        let mut engine = Engine::new();
+        let mut state = RefreshState::default();
+        assert!(state.is_due(&engine, FIAT));
+        state.failed();
+        assert!(!state.is_due(&engine, FIAT), "retries are paced");
+
+        let rates = std::collections::HashMap::from([("EUR".to_string(), crate::Decimal::ONE)]);
+        engine.apply_raw_rates(&rates).unwrap();
+        state.succeeded();
+        assert!(state.failed_at.is_none());
+        assert!(!state.is_due(&engine, FIAT));
+
+        let stale = RefreshState::from_cache_age(Some(60 * MIN));
+        assert!(stale.is_due(&engine, FIAT));
+        assert!(!stale.is_due(&engine, RateNeeds::NONE));
+    }
 
     const MIN: Duration = Duration::from_secs(60);
     const FIAT: RateNeeds = RateNeeds {

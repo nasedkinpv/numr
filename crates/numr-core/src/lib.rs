@@ -606,15 +606,10 @@ impl Engine {
         self.context.rate_cache.save_to_file(raw_rates)
     }
 
-    /// Explicitly load a non-expired filesystem cache over deterministic defaults.
-    pub fn load_rates_from_cache(&mut self) -> Result<bool, RateError> {
+    /// Explicitly load a non-expired filesystem cache over deterministic defaults,
+    /// returning the age of the loaded rates.
+    pub fn load_rates_from_cache(&mut self) -> Result<Option<std::time::Duration>, RateError> {
         self.context.rate_cache.load_from_file()
-    }
-
-    /// Like `load_rates_from_cache`, returning the age in seconds of the loaded rates.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_rates_from_cache_with_age(&mut self) -> Result<Option<u64>, RateError> {
-        self.context.rate_cache.load_from_file_with_age()
     }
 }
 

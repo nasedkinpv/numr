@@ -103,7 +103,7 @@ Wrapped layout delegates measurement to Ratatui `Paragraph`. Results anchor to t
 
 Rate refreshes use one long-lived background thread with one current-thread Tokio runtime. Requests are coalesced while a fetch is active, so repeated refresh input does not create overlapping runtimes or HTTP work. The event loop requests a refresh on its own when the refresh policy finds the rates too old for the currencies the document names; its wakeup timer follows the policy and also advances the footer's rate-age label.
 
-The engine collects `RateNeeds` during its existing expression walk, independently of syntax highlighting. The native adapters share a pure `RefreshPolicy`: given these needs, cache age and time since failure, it tells them when to refresh. Fiat and crypto have separate maximum ages (1 hour and 10 minutes); scheduling and fetching stay in the adapters.
+The engine collects `RateNeeds` during its existing expression walk, independently of syntax highlighting. The native adapters share `RefreshState`, which records when rates arrived or failed to and asks a pure `RefreshPolicy` when these needs require a refresh. Fiat and crypto have separate maximum ages (1 hour and 10 minutes); scheduling and fetching stay in the adapters.
 
 ### `numr-web`
 

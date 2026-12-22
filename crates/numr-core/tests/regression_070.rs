@@ -95,7 +95,7 @@ fn engine_construction_is_pure_and_cache_io_is_explicit() {
     let cache = RateCache::default();
     cache.save_to_path(&path, &rates).unwrap();
     let mut loaded = RateCache::default();
-    assert!(loaded.load_from_path(&path).unwrap());
+    assert!(loaded.load_from_path(&path).unwrap().is_some());
     assert_eq!(
         loaded.get_rate(Currency::USD, Currency::EUR),
         Some(Decimal::new(92, 2))

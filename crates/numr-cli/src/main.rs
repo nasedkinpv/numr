@@ -9,85 +9,52 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser};
-use numr_core::refresh::{RateNeeds, RefreshPolicy};
+use numr_cli::rates::refresh_rates;
+use numr_core::refresh::{RateNeeds, RefreshState};
 use numr_core::{DisplayOptions, Engine, FetchConfig, Value};
+use tokio::runtime::Runtime;
 
 /// Fetches exchange rates lazily: only before evaluating text that names a currency,
 /// and only when the shared refresh policy says the loaded rates are too old for it.
 struct RateRefresher {
     fetch: FetchConfig,
-    policy: RefreshPolicy,
-    updated_at: Option<Instant>,
-    last_failure: Option<Instant>,
-    runtime: Option<tokio::runtime::Runtime>,
+    state: RefreshState,
+    runtime: Option<Runtime>,
 }
 
 impl RateRefresher {
-    fn new(fetch: FetchConfig, cache_age: Option<u64>) -> Self {
-        let updated_at =
-            cache_age.and_then(|age| Instant::now().checked_sub(Duration::from_secs(age)));
-        Self {
-            fetch,
-            policy: RefreshPolicy::default(),
-            updated_at,
-            last_failure: None,
-            runtime: None,
-        }
-    }
-
-    fn due(&self, engine: &Engine, needs: RateNeeds) -> bool {
-        self.policy.next_check_for_snapshot(
-            needs,
-            engine.rate_snapshot(),
-            self.updated_at.map(|at| at.elapsed()),
-            self.last_failure.map(|at| at.elapsed()),
-        ) == Some(Duration::ZERO)
-    }
-
+    /// Refresh the engine's rates if they are due for `needs`; true if they changed.
     fn ensure_fresh(&mut self, engine: &mut Engine, needs: RateNeeds) -> bool {
-        if !self.due(engine, needs) {
+        if !self.state.is_due(engine, needs) {
             return false;
         }
-        if self.runtime.is_none() {
-            match tokio::runtime::Runtime::new() {
-                Ok(runtime) => self.runtime = Some(runtime),
-                Err(error) => {
-                    eprintln!("Warning: failed to start the rate fetcher: {error}");
-                    self.last_failure = Some(Instant::now());
-                    return false;
+        match self.refresh(engine) {
+            Ok(warnings) => {
+                self.state.succeeded();
+                for warning in warnings {
+                    eprintln!("Warning: {warning}");
                 }
+                true
             }
-        }
-        let Some(runtime) = &self.runtime else {
-            return false;
-        };
-        match runtime.block_on(numr_core::fetch_rates_with_config(&self.fetch)) {
-            Ok(result) => match engine.apply_raw_rates(&result.rates) {
-                Ok(_) => {
-                    self.updated_at = Some(Instant::now());
-                    self.last_failure = None;
-                    if let Err(error) = engine.save_rates_to_cache(&result.rates) {
-                        eprintln!("Warning: failed to persist the exchange-rate cache: {error}");
-                    }
-                    if let Some(warning) = result.warning {
-                        eprintln!("Warning: {warning}");
-                    }
-                    return true;
-                }
-                Err(error) => {
-                    self.last_failure = Some(Instant::now());
-                    eprintln!("Warning: rejected exchange rates: {error}");
-                }
-            },
             Err(error) => {
-                self.last_failure = Some(Instant::now());
+                self.state.failed();
                 eprintln!("Warning: {error}");
+                false
             }
         }
-        false
+    }
+
+    fn refresh(&mut self, engine: &mut Engine) -> Result<Vec<String>, String> {
+        let runtime = match &self.runtime {
+            Some(runtime) => runtime,
+            None => self.runtime.insert(
+                Runtime::new()
+                    .map_err(|error| format!("failed to start the rate fetcher: {error}"))?,
+            ),
+        };
+        refresh_rates(engine, runtime, &self.fetch)
     }
 }
 
@@ -128,7 +95,7 @@ fn main() -> io::Result<()> {
     }
 
     let mut engine = Engine::new();
-    let cache_age = match engine.load_rates_from_cache_with_age() {
+    let cache_age = match engine.load_rates_from_cache() {
         Ok(age) => age,
         Err(error) => {
             eprintln!("Warning: failed to load the exchange-rate cache: {error}");
@@ -144,7 +111,11 @@ fn main() -> io::Result<()> {
     }
 
     // Rates are fetched lazily, right before the first input that names a currency.
-    let mut rates = RateRefresher::new(settings.fetch, cache_age);
+    let mut rates = RateRefresher {
+        fetch: settings.fetch,
+        state: RefreshState::from_cache_age(cache_age),
+        runtime: None,
+    };
 
     // Determine input source
     // File mode defaults to verbose (aligned output), everything else to quiet
@@ -197,7 +168,7 @@ fn eval_and_print(
     options: DisplayOptions,
 ) {
     // Avoid parsing twice while all rates are fresh or retries are paused.
-    if rates.due(engine, RateNeeds::ALL) {
+    if rates.state.is_due(engine, RateNeeds::ALL) {
         rates.ensure_fresh(engine, engine.line_rate_needs(input));
     }
     let result = engine.eval(input);

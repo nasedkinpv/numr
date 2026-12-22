@@ -46,13 +46,6 @@ impl Default for Api {
     }
 }
 
-/// Blank strings mean "not set", so a commented-out or emptied key never produces a bogus request.
-fn non_blank(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
 /// Settings the CLI and the JSON-RPC server take from `config.toml`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Settings {
@@ -98,13 +91,12 @@ impl From<Config> for Settings {
                 decimals: config.preferences.decimals,
             },
             fetch: FetchConfig {
-                fiat_rates_url: non_blank(Some(api.fiat_rates_url))
-                    .unwrap_or_else(|| DEFAULT_FIAT_RATES_URL.to_string()),
-                fiat_rates_fallback_url: non_blank(api.fiat_rates_fallback_url),
-                crypto_rates_url: non_blank(Some(api.crypto_rates_url))
-                    .unwrap_or_else(|| DEFAULT_CRYPTO_RATES_URL.to_string()),
-                coingecko_api_key: non_blank(api.keys.coingecko_api_key),
-            },
+                fiat_rates_url: api.fiat_rates_url,
+                fiat_rates_fallback_url: api.fiat_rates_fallback_url,
+                crypto_rates_url: api.crypto_rates_url,
+                coingecko_api_key: api.keys.coingecko_api_key,
+            }
+            .normalized(),
         }
     }
 }
