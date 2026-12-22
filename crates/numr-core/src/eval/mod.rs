@@ -137,7 +137,7 @@ fn eval_expr(expr: &Expr, ctx: &EvalContext) -> Result<Value, EvalError> {
 }
 
 /// The result of a checked operation, or an overflow error naming the operation.
-fn checked<T>(result: Option<T>, operation: &'static str) -> Result<T, EvalError> {
+pub(crate) fn checked<T>(result: Option<T>, operation: &'static str) -> Result<T, EvalError> {
     result.ok_or(EvalError::Overflow { operation })
 }
 

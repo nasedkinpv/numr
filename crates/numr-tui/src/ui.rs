@@ -123,7 +123,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_debug_panel(frame, debug_area, app);
     }
 
-    draw_footer(frame, footer_area, app, result_column_width(app, area) + 4);
+    draw_footer(frame, footer_area, app);
 
     if app.show_help {
         draw_help_popup(
@@ -432,7 +432,7 @@ pub fn footer_height(app: &App, area_width: u16) -> u16 {
     }
 }
 
-fn draw_footer(frame: &mut Frame, area: Rect, app: &App, _result_width: u16) {
+fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let totals_str = app.totals_text();
     let use_two_rows = area.height >= 2 && !totals_str.is_empty();
 

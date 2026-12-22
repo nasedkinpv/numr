@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the 0.8.0 component boundaries and the interfaces intended for reuse. The main rule is simple: calculation semantics live in `numr-core`; frontends own presentation and I/O policy.
+This document describes the component boundaries and the interfaces intended for reuse. The main rule is simple: calculation semantics live in `numr-core`; frontends own presentation and I/O policy.
 
 ## Component Map
 
@@ -43,7 +43,7 @@ flowchart LR
 
 ### `numr-core`
 
-`numr-core` owns parsing, evaluation, values, units, currencies, grouped totals, exchange-rate graph semantics, and shared language metadata. It has no UI dependency.
+`numr-core` owns parsing, evaluation, values, units, currencies, grouped totals, exchange-rate graph semantics, and shared language metadata. It has no UI dependency. In `eval`, `mod` walks the syntax tree, `ops` holds the operators, and `functions` the built-in functions; `totals` sums a document. The native `[api]` and `[crypto]` config sections are defined here too, so the CLI and the TUI read them the same way.
 
 `Engine::new()` is deterministic and has no filesystem or network side effects. Native adapters explicitly call `load_rates_from_cache`, `save_rates_to_cache`, and optional `fetch` APIs. Browser adapters inject rates with the WASM `apply_rates` boundary.
 
@@ -95,7 +95,7 @@ The JSON-RPC parser/validator/dispatcher is independent of stdin/stdout, which k
 
 ### `numr-tui`
 
-`numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui. Inside `app`, `document` holds the lines and their results, `view` the cursor and scrolling, `operations` opens, saves and renames documents, and `popup` drives the documents popup.
+`numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui. `keys` maps keys to actions, with the bindings every mode shares in one place, and `rates` runs the background worker. Preferences live only in `App::config`. Inside `app`, `document` holds the lines and their results, `view` the cursor and scrolling, `operations` opens, saves and renames documents, and `popup` drives the documents popup.
 
 Named documents are managed in two layers that know nothing about keys or popups. `documents::Library` lists, creates, renames, and deletes `*.numr` files in one folder; it never overwrites a document (new files are written privately and linked into place, renames link the new name before removing the old one) and leaves the folder unchanged when an operation fails. `App` builds the document operations on top (`open_document`, `create_document`, `save_document_as`, `rename_document`, `delete_document`): operations that replace the open document take `UnsavedChanges::Refuse` or `Discard`, a load error keeps the current document open, and the open document cannot be deleted.
 

@@ -37,6 +37,7 @@ pub mod parser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod persistence;
 pub mod refresh;
+mod totals;
 pub mod types;
 
 #[cfg(all(feature = "fetch", not(target_arch = "wasm32")))]
@@ -294,14 +295,10 @@ impl Engine {
 
     /// Checked variant of [`Engine::sum`].
     pub fn try_sum(&self) -> Result<Decimal, EvalError> {
-        self.lines
-            .iter()
-            .filter(|lr| !lr.is_continuation_source && !lr.is_aggregate)
-            .filter_map(|lr| lr.value.as_decimal())
+        self.counted_values()
+            .filter_map(Value::as_decimal)
             .try_fold(Decimal::ZERO, |total, value| {
-                total.checked_add(value).ok_or(EvalError::Overflow {
-                    operation: "summing document lines",
-                })
+                eval::checked(total.checked_add(value), "summing document lines")
             })
     }
 
@@ -318,151 +315,15 @@ impl Engine {
 
     /// Checked variant of [`Engine::grouped_totals`].
     pub fn try_grouped_totals(&self) -> Result<Vec<Value>, EvalError> {
-        use std::collections::HashMap;
+        totals::grouped(self.counted_values(), &self.context.rate_cache)
+    }
 
-        let mut currency_amounts: Vec<(Currency, Decimal)> = Vec::new();
-        let mut unit_amounts: HashMap<_, Vec<(Decimal, &types::CompoundUnit)>> = HashMap::new();
-
-        // Collect all values, tracking last used currency/unit
-        // Skip lines that were consumed by continuations
-        for lr in self
-            .lines
+    /// Values that count towards totals: neither continued by the next line nor totals themselves.
+    fn counted_values(&self) -> impl Iterator<Item = &Value> {
+        self.lines
             .iter()
-            .filter(|lr| !lr.is_continuation_source && !lr.is_aggregate)
-        {
-            match &lr.value {
-                Value::Currency { amount, currency } => {
-                    currency_amounts.push((*currency, *amount));
-                }
-                Value::WithCompoundUnit { amount, unit } => {
-                    unit_amounts
-                        .entry(unit.dimensions)
-                        .or_default()
-                        .push((*amount, unit));
-                }
-                Value::Number(_)
-                | Value::BaseNumber { .. }
-                | Value::Percentage(_)
-                | Value::Empty
-                | Value::Error(_) => {}
-            }
-        }
-
-        let mut result = Vec::new();
-
-        // Sum all currencies, converting to the last used currency
-        // Currencies that can't be converted are kept separate
-        if let Some(&(target_currency, _)) = currency_amounts.last() {
-            let mut total_in_target = Decimal::ZERO;
-            let mut unconverted: HashMap<Currency, Decimal> = HashMap::new();
-
-            for (currency, amount) in &currency_amounts {
-                if *currency == target_currency {
-                    total_in_target =
-                        total_in_target
-                            .checked_add(*amount)
-                            .ok_or(EvalError::Overflow {
-                                operation: "summing currency values",
-                            })?;
-                } else if let Some(rate) = self
-                    .context
-                    .rate_cache
-                    .try_get_rate(*currency, target_currency)?
-                {
-                    let converted = amount.checked_mul(rate).ok_or(EvalError::Overflow {
-                        operation: "converting currency totals",
-                    })?;
-                    total_in_target =
-                        total_in_target
-                            .checked_add(converted)
-                            .ok_or(EvalError::Overflow {
-                                operation: "summing currency values",
-                            })?;
-                } else {
-                    // Can't convert - keep this currency separate instead of corrupting totals
-                    let total = unconverted.entry(*currency).or_default();
-                    *total = total.checked_add(*amount).ok_or(EvalError::Overflow {
-                        operation: "summing unconverted currencies",
-                    })?;
-                }
-            }
-
-            if !total_in_target.is_zero() {
-                result.push(Value::Currency {
-                    amount: total_in_target,
-                    currency: target_currency,
-                });
-            }
-
-            // Add unconverted currencies as separate totals
-            for (currency, amount) in unconverted {
-                if !amount.is_zero() {
-                    result.push(Value::Currency { amount, currency });
-                }
-            }
-        }
-
-        // Convert each value to the last unit before summing. This is required for
-        // affine units such as Celsius and Fahrenheit, whose offsets are not additive.
-        for amounts in unit_amounts.into_values() {
-            let target_unit = amounts
-                .last()
-                .map(|(_, unit)| (*unit).clone())
-                .expect("unit groups are never empty");
-            let total = amounts
-                .into_iter()
-                .try_fold(Decimal::ZERO, |total, (amount, unit)| {
-                    let converted = types::unit::try_convert(amount, unit, &target_unit)?
-                        .ok_or_else(|| {
-                            EvalError::InvalidOperands(format!(
-                                "cannot convert {} to {}",
-                                unit.symbol, target_unit.symbol
-                            ))
-                        })?;
-                    total.checked_add(converted).ok_or(EvalError::Overflow {
-                        operation: "summing unit values",
-                    })
-                })?;
-            if !total.is_zero() {
-                result.push(Value::WithCompoundUnit {
-                    amount: total,
-                    unit: target_unit,
-                });
-            }
-        }
-
-        // Sort results for consistent display order:
-        // 1. Currencies first (by code)
-        // 2. Units by dimensions, then symbol
-        result.sort_by(|a, b| match (a, b) {
-            // Currencies come first
-            (Value::Currency { currency: c1, .. }, Value::Currency { currency: c2, .. }) => {
-                c1.code().cmp(c2.code())
-            }
-            (Value::Currency { .. }, _) => std::cmp::Ordering::Less,
-            (_, Value::Currency { .. }) => std::cmp::Ordering::Greater,
-
-            // Units sorted by dimensions (length, mass, time, temperature, data, angle)
-            (
-                Value::WithCompoundUnit { unit: u1, .. },
-                Value::WithCompoundUnit { unit: u2, .. },
-            ) => {
-                let d1 = &u1.dimensions;
-                let d2 = &u2.dimensions;
-                d1.length
-                    .cmp(&d2.length)
-                    .then(d1.mass.cmp(&d2.mass))
-                    .then(d1.time.cmp(&d2.time))
-                    .then(d1.temperature.cmp(&d2.temperature))
-                    .then(d1.data.cmp(&d2.data))
-                    .then(d1.angle.cmp(&d2.angle))
-                    .then(u1.symbol.cmp(&u2.symbol)) // Final tiebreaker
-            }
-
-            _ => std::cmp::Ordering::Equal,
-        });
-
-        Ok(result)
+            .filter(|line| !line.is_continuation_source && !line.is_aggregate)
+            .map(|line| &line.value)
     }
 
     /// Get all line results
