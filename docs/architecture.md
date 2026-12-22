@@ -61,7 +61,7 @@ assignment names, function names, and conversion targets do not count as reads.
 A bare `total` AST remains display-only even with trailing comments or parentheses.
 The current total is computed lazily only when the selected AST reads it.
 
-The parser applies fixed resource checks before Pest or the recursive evaluator receives input: 16 KiB per expression, 256 operation tokens, 128 parenthesis levels, and at most 128 fuzzy suffix attempts. Adapters may impose tighter transport limits before calling the core.
+The parser applies fixed resource checks before Pest or the recursive evaluator receives input: 16 KiB per expression, 256 operation tokens, 128 parenthesis levels, and leading labels of at most 128 characters. Adapters may impose tighter transport limits before calling the core.
 
 Failures cross the core boundary as typed errors:
 

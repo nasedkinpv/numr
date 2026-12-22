@@ -6,7 +6,7 @@ See the [README](../README.md#usage) for installation, CLI usage, operations, an
 
 `.5` and `0.5` mean the same thing. Use a single underscore between digits (`1_000.25`), or group thousands with commas or spaces (`1,000`, `1 000`). Use `2 _` or `2 * _` to multiply the previous answer by two.
 
-You can label a calculation (`coffee: .5 * 4`). Malformed numbers such as `1.5.2` and `1__000` are errors. Use `#` or `//` for notes containing numbers or operators.
+You can label a calculation (`coffee: .5 * 4`, `Item 1: 500`, `Q1 revenue = 1200`). Malformed numbers such as `1.5.2` and `1__000` are errors. Use `#` or `//` for notes containing numbers or operators.
 
 ## Keybindings (TUI)
 

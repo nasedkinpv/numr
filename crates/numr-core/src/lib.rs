@@ -245,7 +245,11 @@ impl Engine {
             && Self::looks_like_continuation_static(trimmed)
         {
             match try_parse_exact(&format!("_ {input}")) {
-                Err(ParseError::InvalidSyntax) => try_parse_exact(input),
+                Err(ParseError::InvalidSyntax) => match try_parse_exact(input) {
+                    // `in Q1: 500` is a label, not a conversion.
+                    Err(ParseError::InvalidSyntax) => parser::parse_after_delimiter(input),
+                    result => result,
+                },
                 result => result,
             }
         } else {

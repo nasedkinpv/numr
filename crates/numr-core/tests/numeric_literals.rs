@@ -135,3 +135,49 @@ fn malformed_assignment_does_not_replace_the_variable_or_count_a_suffix() {
     assert_eq!(engine.eval("price * 4").as_decimal(), Some(d("2")));
     assert_eq!(engine.eval("+ .5").as_decimal(), Some(d("2.5")));
 }
+
+#[test]
+fn labels_may_contain_numbers_and_punctuation() {
+    let mut engine = Engine::new();
+    engine.eval("1");
+    for (input, expected) in [
+        ("Item 1: 500", "500"),
+        ("Rent (march): 500", "500"),
+        ("Q1 revenue = 1200", "1200"),
+        ("2024 budget: 500", "500"),
+        ("food & drinks: 40 + 2", "42"),
+        ("Phase 1-2: 500", "500"),
+        ("v1.2.3 release: 50", "50"),
+        ("in Q1: 500", "500"),
+        ("to pay 2: 500", "500"),
+        ("Item 2: .5 # note: 7", "0.5"),
+    ] {
+        assert_eq!(
+            Engine::new().eval(input).as_decimal(),
+            Some(d(expected)),
+            "{input}"
+        );
+        assert_eq!(
+            engine.eval(input).as_decimal(),
+            Some(d(expected)),
+            "{input}"
+        );
+    }
+    for input in [
+        "Item 1: 1.5.2",
+        "Item 1.5.2: 5",
+        "Item 1__0: 5",
+        "Q1 revenue = 1__000",
+        "5 + 3 = 8",
+        "12:30",
+        "2 + * 3 # note: 5",
+        "2 + * 3 // note: 5",
+        "* rent 1: 500",
+        "Item 1:",
+    ] {
+        assert!(
+            matches!(engine.eval(input), Value::Error(EvalError::Parse(_))),
+            "{input}"
+        );
+    }
+}

@@ -62,10 +62,52 @@ fn validate_limits(input: &str) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// Parse the whole line first. Only complete label words can be discarded;
+/// Parse the whole line first, then without its leading label. A label is either
+/// complete words (`coffee 5`) or any text closed by `:` or `=` (`Item 1: 5`);
 /// never restart inside a number, after an operator, or inside an assignment.
 pub fn parse_line(input: &str) -> Result<Ast, ParseError> {
     validate_limits(input)?;
+    match parse_after_words(input) {
+        Err(ParseError::InvalidSyntax) => parse_after_delimiter(input),
+        result => result,
+    }
+}
+
+/// Parse the calculation after a label such as `Rent (march):` or `Q1 revenue =`.
+pub(crate) fn parse_after_delimiter(input: &str) -> Result<Ast, ParseError> {
+    // A delimiter inside a comment does not start a calculation.
+    let code = &input[..input
+        .find('#')
+        .into_iter()
+        .chain(input.find("//"))
+        .min()
+        .unwrap_or(input.len())];
+    let (label, rest) = code
+        .split_once([':', '='])
+        .ok_or(ParseError::InvalidSyntax)?;
+    let label = label.trim();
+    // Operators continue the previous line, and `12:30` or `5 + 3 = 8` has no label.
+    let is_label = label.starts_with(|c: char| c.is_alphanumeric() || c == '(')
+        && label.contains(char::is_alphabetic)
+        && label.chars().count() <= MAX_LABEL_CHARS
+        && !label.split_whitespace().any(is_malformed_number);
+    if !is_label || rest.trim().is_empty() {
+        return Err(ParseError::InvalidSyntax);
+    }
+    parse_after_words(rest)
+}
+
+/// `1.5.2` or `1__000`: numeric characters that the grammar does not read as one number.
+fn is_malformed_number(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '_'))
+        && !NumrParser::parse(Rule::number, word)
+            .is_ok_and(|mut pairs| pairs.next().is_some_and(|p| p.as_str() == word))
+}
+
+fn parse_after_words(input: &str) -> Result<Ast, ParseError> {
     let mut candidate = input.trim_start();
     loop {
         match parse_statement(candidate) {
