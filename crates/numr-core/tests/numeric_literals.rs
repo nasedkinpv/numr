@@ -151,6 +151,10 @@ fn labels_may_contain_numbers_and_punctuation() {
         ("in Q1: 500", "500"),
         ("to pay 2: 500", "500"),
         ("Item 2: .5 # note: 7", "0.5"),
+        ("24/7 support: 50", "50"),
+        ("Rent - march: 500", "500"),
+        ("1. Rent: 500", "500"),
+        ("2nd floor: 5", "5"),
     ] {
         assert_eq!(
             Engine::new().eval(input).as_decimal(),
@@ -174,10 +178,45 @@ fn labels_may_contain_numbers_and_punctuation() {
         "2 + * 3 // note: 5",
         "* rent 1: 500",
         "Item 1:",
+        // Text around a calculation is not a label.
+        "2 kg + * 3 = 8",
+        "2 kg + * 3: 8",
+        "1.5.2kg: 5",
+        "($1.5.2): 5",
+        "x + 2 = 7",
+        "x + 2: 7",
+        "x - 2: 7",
+        "x -2: 7",
+        "2 x = 8",
+        "2 kg = 8",
+        "Item 1 = 500",
     ] {
         assert!(
             matches!(engine.eval(input), Value::Error(EvalError::Parse(_))),
             "{input}"
         );
     }
+}
+
+#[test]
+fn an_equals_sign_always_assigns() {
+    let mut engine = Engine::new();
+    engine.eval("price = 7");
+    for input in [
+        "price = coffee 5",
+        "price = coffee: 5",
+        "Q1 price = coffee 5",
+        "Item 1: price = coffee 5",
+        "x = coffee 5",
+    ] {
+        assert!(
+            matches!(engine.eval(input), Value::Error(EvalError::Parse(_))),
+            "{input}"
+        );
+        assert_eq!(engine.eval("price").as_decimal(), Some(d("7")), "{input}");
+    }
+    engine.eval("Q1 revenue = 1200");
+    assert_eq!(engine.eval("revenue * 2").as_decimal(), Some(d("2400")));
+    engine.eval("Item 1: price = 8");
+    assert_eq!(engine.eval("price").as_decimal(), Some(d("8")));
 }

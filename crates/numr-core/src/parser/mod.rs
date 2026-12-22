@@ -1,8 +1,11 @@
 //! Expression parser using pest
 
 mod ast;
+mod line;
 
 pub use ast::{Ast, BinaryOp, Expr};
+pub use line::parse_line;
+pub(crate) use line::parse_next_line;
 
 use pest::Parser;
 use pest_derive::Parser;
@@ -16,7 +19,6 @@ pub struct NumrParser;
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 const MAX_OPERATIONS: usize = 256;
 const MAX_NESTING: usize = 128;
-const MAX_LABEL_CHARS: usize = 128;
 
 fn validate_limits(input: &str) -> Result<(), ParseError> {
     if input.len() > MAX_INPUT_BYTES {
@@ -62,73 +64,7 @@ fn validate_limits(input: &str) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// Parse the whole line first, then without its leading label. A label is either
-/// complete words (`coffee 5`) or any text closed by `:` or `=` (`Item 1: 5`);
-/// never restart inside a number, after an operator, or inside an assignment.
-pub fn parse_line(input: &str) -> Result<Ast, ParseError> {
-    validate_limits(input)?;
-    match parse_after_words(input) {
-        Err(ParseError::InvalidSyntax) => parse_after_delimiter(input),
-        result => result,
-    }
-}
-
-/// Parse the calculation after a label such as `Rent (march):` or `Q1 revenue =`.
-pub(crate) fn parse_after_delimiter(input: &str) -> Result<Ast, ParseError> {
-    // A delimiter inside a comment does not start a calculation.
-    let code = &input[..input
-        .find('#')
-        .into_iter()
-        .chain(input.find("//"))
-        .min()
-        .unwrap_or(input.len())];
-    let (label, rest) = code
-        .split_once([':', '='])
-        .ok_or(ParseError::InvalidSyntax)?;
-    let label = label.trim();
-    // Operators continue the previous line, and `12:30` or `5 + 3 = 8` has no label.
-    let is_label = label.starts_with(|c: char| c.is_alphanumeric() || c == '(')
-        && label.contains(char::is_alphabetic)
-        && label.chars().count() <= MAX_LABEL_CHARS
-        && !label.split_whitespace().any(is_malformed_number);
-    if !is_label || rest.trim().is_empty() {
-        return Err(ParseError::InvalidSyntax);
-    }
-    parse_after_words(rest)
-}
-
-/// `1.5.2` or `1__000`: numeric characters that the grammar does not read as one number.
-fn is_malformed_number(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_digit())
-        && word
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '_'))
-        && !NumrParser::parse(Rule::number, word)
-            .is_ok_and(|mut pairs| pairs.next().is_some_and(|p| p.as_str() == word))
-}
-
-fn parse_after_words(input: &str) -> Result<Ast, ParseError> {
-    let mut candidate = input.trim_start();
-    loop {
-        match parse_statement(candidate) {
-            Err(ParseError::InvalidSyntax) => {}
-            result => return result,
-        }
-        let rest = candidate.trim_start_matches(char::is_alphabetic);
-        if rest == candidate || !rest.starts_with([' ', '\t', ':']) {
-            return Err(ParseError::InvalidSyntax);
-        }
-        let rest = rest.trim_start();
-        candidate = rest.strip_prefix(':').unwrap_or(rest).trim_start();
-        if candidate.is_empty()
-            || input[..input.len() - candidate.len()].chars().count() > MAX_LABEL_CHARS
-        {
-            return Err(ParseError::InvalidSyntax);
-        }
-    }
-}
-
-/// Parse without stripping leading labels (used for continuation detection).
+/// Parse without stripping leading labels or treating the line as a continuation.
 pub fn try_parse_exact(input: &str) -> Result<Ast, ParseError> {
     validate_limits(input)?;
     parse_statement(input)

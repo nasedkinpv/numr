@@ -236,22 +236,8 @@ impl Engine {
             .iter()
             .rposition(|line| !line.value.is_empty() && !line.value.is_error());
         let previous = previous_index.map(|index| self.lines[index].value.clone());
-        let trimmed = input.trim();
-        // A possible continuation may be a standalone statement (e.g. x = 3).
-        // Never strip the operator as prose or retry an invalid conversion.
-        let ast = if previous.is_some()
-            && !trimmed.starts_with('#')
-            && !trimmed.starts_with("//")
-            && Self::looks_like_continuation_static(trimmed)
-        {
-            match try_parse_exact(&format!("_ {input}")) {
-                Err(ParseError::InvalidSyntax) => match try_parse_exact(input) {
-                    // `in Q1: 500` is a label, not a conversion.
-                    Err(ParseError::InvalidSyntax) => parser::parse_after_delimiter(input),
-                    result => result,
-                },
-                result => result,
-            }
+        let ast = if previous.is_some() {
+            parser::parse_next_line(input)
         } else {
             parse_line(input)
         };
@@ -288,45 +274,6 @@ impl Engine {
             continuation_source: previous_index.filter(|_| references.previous),
             is_aggregate,
         }
-    }
-
-    /// Check if input looks like it's continuing a previous expression
-    /// (e.g., starts with an operator or "in"/"to")
-    fn looks_like_continuation_static(trimmed: &str) -> bool {
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        // Starts with a single-character operator
-        let first = trimmed.chars().next().expect("checked non-empty above");
-        if "+-*/÷^".contains(first) {
-            return true;
-        }
-
-        // Special handling for 'x' and '×' to avoid matching variable names
-        if first == 'x' || first == '×' {
-            let next = trimmed.chars().nth(1);
-            if next.is_none_or(|c| c.is_whitespace() || c.is_ascii_digit() || c == '.') {
-                return true;
-            }
-        }
-
-        // Starts with "in" or "to" (multi-character operators)
-        // Check for boundary to avoid matching "interest" as "in"
-        if trimmed.starts_with("in") {
-            let next = trimmed.chars().nth(2);
-            if next.is_none() || next.unwrap().is_whitespace() {
-                return true;
-            }
-        }
-        if trimmed.starts_with("to") {
-            let next = trimmed.chars().nth(2);
-            if next.is_none() || next.unwrap().is_whitespace() {
-                return true;
-            }
-        }
-
-        false
     }
 
     /// Evaluate without storing the result or changing variables (for previews).
