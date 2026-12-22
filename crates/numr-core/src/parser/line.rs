@@ -130,7 +130,7 @@ fn is_operator(text: &str, index: usize, c: char) -> bool {
     }
 }
 
-/// Reject words starting with a malformed number, such as `1.5.2kg` or `1__000`.
+/// Reject words starting with a malformed number, such as `1.5.2kg`, `1__000` or `.5.2`.
 fn has_valid_number(word: &str) -> bool {
     // `1. Rent` is a numbered list item.
     let word = word.strip_suffix('.').unwrap_or(word);
@@ -138,7 +138,9 @@ fn has_valid_number(word: &str) -> bool {
         .find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '_'))
         .unwrap_or(word.len());
     let number = &word[..end];
-    !number.starts_with(|c: char| c.is_ascii_digit())
+    !number
+        .trim_start_matches('.')
+        .starts_with(|c: char| c.is_ascii_digit())
         || NumrParser::parse(Rule::number, number)
             .is_ok_and(|mut pairs| pairs.next().is_some_and(|p| p.as_str() == number))
 }

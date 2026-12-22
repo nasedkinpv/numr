@@ -155,6 +155,8 @@ fn labels_may_contain_numbers_and_punctuation() {
         ("Rent - march: 500", "500"),
         ("1. Rent: 500", "500"),
         ("2nd floor: 5", "5"),
+        ("Item .5: 7", "7"),
+        ("Item...: 7", "7"),
     ] {
         assert_eq!(
             Engine::new().eval(input).as_decimal(),
@@ -171,6 +173,9 @@ fn labels_may_contain_numbers_and_punctuation() {
         "Item 1: 1.5.2",
         "Item 1.5.2: 5",
         "Item 1__0: 5",
+        "Item .5.2: 7",
+        "Item .5__0: 7",
+        "Item ..5: 7",
         "Q1 revenue = 1__000",
         "5 + 3 = 8",
         "12:30",
