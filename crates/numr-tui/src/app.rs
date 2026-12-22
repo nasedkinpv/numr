@@ -709,10 +709,11 @@ mod tests {
         config.preferences.autosave_on_quit = true;
         let mut app = App::new(Some(path.clone()), config);
         app.insert_char('7');
-        assert!(matches!(
-            crate::handlers::handle_quit(&mut app),
-            crate::handlers::QuitResult::ShowConfirmation
-        ));
+        assert_eq!(
+            crate::keys::quit(&mut app),
+            crate::keys::ControlFlow::Continue
+        );
+        assert!(app.show_quit_confirmation);
         assert!(app.is_dirty());
         assert_eq!(fs::read(&path).unwrap(), original);
         app.save().unwrap();
