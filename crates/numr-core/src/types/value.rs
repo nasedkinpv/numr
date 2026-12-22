@@ -236,8 +236,23 @@ fn format_number_with_precision(n: Decimal, precision: u32, preserve_small: bool
     if rounded.fract().is_zero() {
         format!("{}", rounded.trunc())
     } else {
-        format!("{:.prec$}", rounded, prec = precision as usize)
+        to_fixed(rounded, precision)
     }
+}
+
+/// Exactly `precision` decimal places. `format!("{:.8}")` panics when the digits of a
+/// large Decimal and the added zeros don't fit the fixed buffer of rust_decimal.
+fn to_fixed(n: Decimal, precision: u32) -> String {
+    let n = n.round_dp(precision);
+    let mut text = n.to_string();
+    let missing = precision.saturating_sub(n.scale());
+    if missing > 0 {
+        if n.scale() == 0 {
+            text.push('.');
+        }
+        text.extend(std::iter::repeat_n('0', missing as usize));
+    }
+    text
 }
 
 fn format_number_base(n: Decimal, base: NumberBase) -> String {
@@ -296,11 +311,7 @@ fn adaptive_currency_precision(n: Decimal, base: u32) -> u32 {
 /// Extra trailing zeros are trimmed for higher-precision currencies, but at least
 /// two decimal places are preserved for readability.
 fn format_currency_with_precision(n: Decimal, precision: u32) -> String {
-    let mut formatted = format!(
-        "{:.prec$}",
-        n.round_dp(precision),
-        prec = precision as usize
-    );
+    let mut formatted = to_fixed(n, precision);
 
     if precision > DISPLAY_PRECISION {
         if let Some(dot) = formatted.find('.') {
@@ -318,6 +329,22 @@ fn format_currency_with_precision(n: Decimal, precision: u32) -> String {
 mod tests {
     use super::*;
     use std::str::FromStr;
+
+    #[test]
+    fn the_largest_amounts_can_be_displayed_at_any_precision() {
+        for amount in [Decimal::MAX, Decimal::MIN] {
+            for precision in 0..=DecimalPlaces::MAX {
+                let options = DisplayOptions {
+                    decimals: Some(DecimalPlaces::new(precision).unwrap()),
+                };
+                let text = Value::currency(amount, Currency::BTC).format_with_options(options);
+                assert!(text.contains(&amount.to_string()), "{text}");
+            }
+            assert!(format_currency_value(amount, Currency::BTC).ends_with(".00"));
+        }
+        assert_eq!(to_fixed(Decimal::from_str("-0.5").unwrap(), 3), "-0.500");
+        assert_eq!(to_fixed(Decimal::ZERO, 2), "0.00");
+    }
 
     #[test]
     fn test_format_number() {
