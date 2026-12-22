@@ -88,4 +88,4 @@ jobs:
         shell: bash
         run: |
           cargo test --locked -p numr-core cache::tests::cache_save_atomically_replaces_an_existing_file
-          cargo test --locked -p numr-tui persistence::tests::replaces_complete_file_and_cleans_temporary_file
+          cargo test --locked -p numr-core persistence::tests::replaces_complete_file_and_cleans_temporary_file
