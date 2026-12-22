@@ -71,6 +71,11 @@ struct Document {
     path: Option<PathBuf>,
     dirty: bool,
     persist_rates: bool,
+    /// Add an empty editing line after the content when loading (`open_at_end`)
+    trailing_empty_line: bool,
+    /// Whether the last line is that added line, still untouched. It is not
+    /// part of the saved document.
+    transient_line: bool,
     engine: Engine,
     display_options: DisplayOptions,
 }
@@ -93,6 +98,8 @@ impl Document {
             path,
             dirty: false,
             persist_rates: true,
+            trailing_empty_line: false,
+            transient_line: false,
             engine: Engine::new(),
             display_options: DisplayOptions::default(),
         };
@@ -113,6 +120,8 @@ impl Document {
             path: None,
             dirty: false,
             persist_rates: false,
+            trailing_empty_line: false,
+            transient_line: false,
             engine: Engine::new(),
             display_options: DisplayOptions::default(),
         };
@@ -179,7 +188,14 @@ impl Document {
         if let Some(path) = &self.path {
             let content = fs::read_to_string(path)?;
             self.lines = content.lines().map(String::from).collect();
+            let needs_empty_line =
+                self.trailing_empty_line && self.lines.last().is_some_and(|line| !line.is_empty());
             if self.lines.is_empty() {
+                self.lines.push(String::new());
+            }
+            self.transient_line = needs_empty_line;
+            if needs_empty_line {
+                // Transient editing line: not part of the saved document.
                 self.lines.push(String::new());
             }
             self.refresh_results();
@@ -195,6 +211,7 @@ impl Document {
         if is_new_file(&path) {
             self.path = Some(path);
             self.lines = vec![String::new()];
+            self.transient_line = false;
             self.refresh_results();
             self.dirty = false;
             return Ok(());
@@ -207,9 +224,10 @@ impl Document {
         result
     }
 
-    /// The file contents a save writes.
+    /// The file contents a save writes: everything but the transient line.
     pub fn contents(&self) -> String {
-        let mut contents = self.lines.join("\n");
+        let end = self.lines.len() - usize::from(self.transient_line);
+        let mut contents = self.lines[..end].join("\n");
         contents.push('\n');
         contents
     }
@@ -241,6 +259,9 @@ impl Document {
     /// Re-evaluate all lines after a user edit. Marks document as dirty.
     pub fn recalculate(&mut self) {
         self.dirty = true;
+        // Typing on the added line, or deleting it, ends its special treatment.
+        self.transient_line &=
+            self.lines.len() > 1 && self.lines.last().is_some_and(String::is_empty);
         self.recompute_results();
     }
 
@@ -829,6 +850,7 @@ impl App {
             ..Self::default()
         };
 
+        app.document.trailing_empty_line = app.config.preferences.open_at_end;
         app.document.display_options = DisplayOptions {
             decimals: app.config.preferences.decimals,
         };
@@ -840,9 +862,13 @@ impl App {
         }
 
         if let Some(path) = app.document.path() {
-            if !is_new_file(path) && app.load().is_err() {
-                app.load_failed = true;
-                app.set_status("Load failed");
+            if !is_new_file(path) {
+                if app.load().is_err() {
+                    app.load_failed = true;
+                    app.set_status("Load failed");
+                } else {
+                    app.move_to_start_position();
+                }
             }
         }
         app
@@ -1350,8 +1376,17 @@ impl App {
         self.document.open(path)?;
         // The file that failed to load, if any, is no longer the open one.
         self.load_failed = false;
-        self.view.move_to_first_line(&self.document, self.wrap_mode);
+        self.move_to_start_position();
         Ok(())
+    }
+
+    /// Where the cursor starts in a document that was just opened.
+    fn move_to_start_position(&mut self) {
+        if self.config.preferences.open_at_end {
+            self.move_to_last_line();
+        } else {
+            self.move_to_first_line();
+        }
     }
 
     /// Create an empty document called `name` in `library` and open it.
@@ -1755,6 +1790,74 @@ mod tests {
             "numr-document-{test_name}-{}-{nonce}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn open_at_end_starts_on_an_empty_last_line_and_keeps_files_unchanged() {
+        let directory = temporary_directory("open-at-end");
+        let path = directory.join("calculation.numr");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&path, "1 + 1\n\n€20\n").unwrap();
+
+        let mut config = Config::default();
+        config.preferences.open_at_end = true;
+        let mut app = App::new(Some(path.clone()), config);
+        assert_eq!(app.lines(), ["1 + 1", "", "€20", ""]);
+        assert_eq!(app.cursor_y(), 3);
+        assert!(!app.is_dirty());
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1 + 1\n\n€20\n");
+
+        // Trailing blank lines saved on purpose survive a round trip, and the
+        // cursor lands on the last one instead of a new line.
+        fs::write(&path, "x = 1\n\n\n").unwrap();
+        let mut config = Config::default();
+        config.preferences.open_at_end = true;
+        let mut app = App::new(Some(path.clone()), config.clone());
+        assert_eq!(app.lines(), ["x = 1", "", ""]);
+        assert_eq!(app.cursor_y(), 2);
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 1\n\n\n");
+
+        // Text typed on the transient line is saved; new trailing lines are kept.
+        fs::write(&path, "x = 1\n").unwrap();
+        let mut app = App::new(Some(path.clone()), config.clone());
+        app.insert_char('2');
+        app.new_line();
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 1\n2\n\n");
+
+        // Edits elsewhere do not turn the transient line into a saved one.
+        fs::write(&path, "1\n2\n").unwrap();
+        let mut app = App::new(Some(path.clone()), config.clone());
+        app.move_to_first_line();
+        app.new_line();
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\n1\n2\n");
+
+        // A blank line the user added stays, even if the line count is unchanged.
+        fs::write(&path, "1\n2\n").unwrap();
+        let mut app = App::new(Some(path.clone()), config.clone());
+        app.move_to_first_line();
+        app.delete_line();
+        app.move_to_last_line();
+        app.insert_char('9');
+        app.new_line();
+        app.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2\n9\n\n");
+
+        // Documents opened later follow the preference too.
+        let other = directory.join("other.numr");
+        fs::write(&other, "1\n2\n").unwrap();
+        app.open_document(other, UnsavedChanges::Refuse).unwrap();
+        assert_eq!(app.cursor_y(), 2);
+
+        // Off by default: the document opens at the top, as before.
+        fs::write(&path, "1 + 1\n\n€20\n").unwrap();
+        let app = App::new(Some(path.clone()), Config::default());
+        assert_eq!(app.lines(), ["1 + 1", "", "€20"]);
+        assert_eq!(app.cursor_y(), 0);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
