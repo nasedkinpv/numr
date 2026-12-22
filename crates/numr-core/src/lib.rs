@@ -300,7 +300,7 @@ impl Engine {
         // Special handling for 'x' and '×' to avoid matching variable names
         if first == 'x' || first == '×' {
             let next = trimmed.chars().nth(1);
-            if next.is_none() || next.unwrap().is_whitespace() || next.unwrap().is_ascii_digit() {
+            if next.is_none_or(|c| c.is_whitespace() || c.is_ascii_digit() || c == '.') {
                 return true;
             }
         }

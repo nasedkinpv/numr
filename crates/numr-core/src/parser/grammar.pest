@@ -1,4 +1,4 @@
-line = { SOI ~ (assignment | expression)? ~ trailing_text? ~ EOI }
+line = { SOI ~ ((assignment | expression) ~ trailing_text?)? ~ EOI }
 
 // -----------------------------------------------------------------------------
 // STATEMENTS
@@ -13,9 +13,8 @@ expression = { calculation }
 // Calculation: terms connected by operators
 calculation = { term ~ (operation ~ term)* }
 
-// Trailing text after conversion - anything that doesn't look like an operator or continuation
-// Must start with a non-operator, non-digit character sequence
-trailing_text = { &ASCII_ALPHA ~ (!EOI ~ ANY)* }
+// Only plain words may trail an expression. Use # or // for arbitrary notes.
+trailing_text = @{ ASCII_ALPHA ~ (ASCII_ALPHA | "_" | " " | "\t")* }
 
 // -----------------------------------------------------------------------------
 // TERMS (atoms)
@@ -73,6 +72,7 @@ number = @{
         | ASCII_DIGIT{1,3} ~ (" " ~ ASCII_DIGIT{3})+ ~ ("." ~ ASCII_DIGIT+)?
         // Regular: 12345 or 12345.67
         | ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)?
+        | "." ~ ASCII_DIGIT+
     ) ~ (("e" | "E") ~ ("+" | "-")? ~ ASCII_DIGIT+)?
 }
 

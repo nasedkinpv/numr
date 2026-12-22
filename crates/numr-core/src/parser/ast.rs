@@ -68,49 +68,15 @@ pub enum BinaryOp {
     Conversion,
 }
 
-/// Build AST from parsed pairs
-pub fn build_ast(pairs: Pairs<'_, Rule>) -> Result<Ast, String> {
-    for pair in pairs {
-        if pair.as_rule() == Rule::line {
-            let inner = pair.into_inner();
-            let mut assignment = None;
-            let mut expression = None;
-            let mut has_trailing = false;
-
-            for inner_pair in inner {
-                match inner_pair.as_rule() {
-                    Rule::assignment => {
-                        assignment = Some(build_assignment(inner_pair.into_inner())?);
-                    }
-                    Rule::expression => {
-                        expression = Some(build_expression(inner_pair.into_inner())?);
-                    }
-                    Rule::trailing_text => {
-                        has_trailing = true;
-                    }
-                    Rule::EOI => continue,
-                    _ => {}
-                }
-            }
-
-            if let Some(a) = assignment {
-                return Ok(a);
-            }
-
-            if let Some(e) = expression {
-                // Heuristic: If we matched just a single variable followed by prose,
-                // it's likely leading junk (e.g., "string here before 1 + 2").
-                // Returning an error forces fuzzy parsing to try suffixes.
-                if has_trailing && matches!(e, Expr::Variable(_)) {
-                    return Err("Ambiguous leading prose".to_string());
-                }
-                return Ok(Ast::Expression(e));
-            }
-
-            return Ok(Ast::Empty);
+/// Build only the statement; recognition of prose belongs to the line parser.
+pub(super) fn build_ast(mut pairs: Pairs<'_, Rule>) -> Result<Ast, String> {
+    match pairs.next() {
+        Some(pair) if pair.as_rule() == Rule::assignment => build_assignment(pair.into_inner()),
+        Some(pair) if pair.as_rule() == Rule::expression => {
+            build_expression(pair.into_inner()).map(Ast::Expression)
         }
+        _ => Ok(Ast::Empty),
     }
-    Ok(Ast::Empty)
 }
 
 fn build_assignment(mut pairs: pest::iterators::Pairs<'_, Rule>) -> Result<Ast, String> {

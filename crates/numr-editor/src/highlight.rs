@@ -93,6 +93,11 @@ fn is_unit_word(word: &str) -> bool {
     UNIT_WORDS.contains(&word.to_lowercase())
 }
 
+fn starts_number(chars: &[char]) -> bool {
+    let digits = chars.strip_prefix(&['.']).unwrap_or(chars);
+    digits.first().is_some_and(char::is_ascii_digit)
+}
+
 /// Tokenize input and apply syntax highlighting
 pub fn tokenize(input: &str) -> Vec<Token> {
     let trimmed = input.trim_start();
@@ -125,8 +130,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             break;
         }
 
-        if c.is_ascii_digit() || (c == '-' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit())
-        {
+        if starts_number(&chars[i..]) || (c == '-' && starts_number(&chars[i + 1..])) {
             // Numbers (including negative and percentages)
             let start = i;
             if c == '-' {
@@ -304,13 +308,21 @@ fn is_multiply_context(chars: &[char], i: usize) -> bool {
     let next_ok = chars[i + 1..]
         .iter()
         .find(|c| !c.is_whitespace())
-        .is_some_and(|c| c.is_ascii_digit() || *c == '(' || is_currency_symbol(*c));
+        .is_some_and(|c| c.is_ascii_digit() || matches!(c, '(' | '.') || is_currency_symbol(*c));
     prev_ok && next_ok
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_dot_belongs_to_the_number() {
+        let tokens = tokenize("-.5 + .25%");
+        for literal in ["-.5", ".25%"] {
+            assert!(has_token(&tokens, literal, TokenType::Number));
+        }
+    }
 
     #[test]
     fn iso_codes_highlight_like_they_evaluate() {

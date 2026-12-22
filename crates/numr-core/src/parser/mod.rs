@@ -16,6 +16,7 @@ pub struct NumrParser;
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 const MAX_OPERATIONS: usize = 256;
 const MAX_NESTING: usize = 128;
+const MAX_LABEL_CHARS: usize = 128;
 
 fn validate_limits(input: &str) -> Result<(), ParseError> {
     if input.len() > MAX_INPUT_BYTES {
@@ -61,49 +62,50 @@ fn validate_limits(input: &str) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// Parse a single line of input (with fuzzy fallback for user input)
+/// Parse the whole line first. Only complete label words can be discarded;
+/// never restart inside a number, after an operator, or inside an assignment.
 pub fn parse_line(input: &str) -> Result<Ast, ParseError> {
     validate_limits(input)?;
-    // Try parsing the full line first
-    if let Ok(pairs) = NumrParser::parse(Rule::line, input) {
-        if let Ok(ast) = ast::build_ast(pairs) {
-            return Ok(ast);
+    let mut candidate = input.trim_start();
+    loop {
+        match parse_statement(candidate) {
+            Err(ParseError::InvalidSyntax) => {}
+            result => return result,
+        }
+        let rest = candidate.trim_start_matches(char::is_alphabetic);
+        if rest == candidate || !rest.starts_with([' ', '\t', ':']) {
+            return Err(ParseError::InvalidSyntax);
+        }
+        let rest = rest.trim_start();
+        candidate = rest.strip_prefix(':').unwrap_or(rest).trim_start();
+        if candidate.is_empty()
+            || input[..input.len() - candidate.len()].chars().count() > MAX_LABEL_CHARS
+        {
+            return Err(ParseError::InvalidSyntax);
         }
     }
-
-    // Fuzzy parsing: try suffixes starting at word/token boundaries only.
-    // This strips leading prose (e.g., "pay rate = $85/hr" → "$85/hr") while
-    // avoiding O(n) parse attempts on every byte offset.
-    let bytes = input.as_bytes();
-    for (i, _) in input.char_indices().skip(1).take(128) {
-        // Only try boundaries after whitespace or punctuation
-        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
-            continue;
-        }
-        let suffix = &input[i..];
-        if suffix.trim().is_empty() {
-            continue;
-        }
-
-        if let Ok(pairs) = NumrParser::parse(Rule::line, suffix) {
-            if let Ok(ast) = ast::build_ast(pairs) {
-                return Ok(ast);
-            }
-        }
-    }
-
-    // If all else fails, return the original error from the full line parse
-    // or a generic error
-    Err(ParseError::InvalidSyntax)
 }
 
-/// Parse a line exactly (no fuzzy fallback) - used for continuation detection
+/// Parse without stripping leading labels (used for continuation detection).
 pub fn try_parse_exact(input: &str) -> Result<Ast, ParseError> {
     validate_limits(input)?;
-    match NumrParser::parse(Rule::line, input) {
-        Ok(pairs) => ast::build_ast(pairs).map_err(ParseError::InvalidExpression),
-        Err(_) => Err(ParseError::InvalidSyntax),
+    parse_statement(input)
+}
+
+fn parse_statement(input: &str) -> Result<Ast, ParseError> {
+    let line = NumrParser::parse(Rule::line, input)
+        .map_err(|_| ParseError::InvalidSyntax)?
+        .next()
+        .ok_or(ParseError::InvalidSyntax)?;
+    let mut pairs = line.into_inner();
+    let ast = ast::build_ast(pairs.clone()).map_err(ParseError::InvalidExpression)?;
+    // A single word followed by prose may be a label before a calculation.
+    if matches!(ast, Ast::Expression(Expr::Variable(_)))
+        && pairs.any(|p| p.as_rule() == Rule::trailing_text)
+    {
+        return Err(ParseError::InvalidSyntax);
     }
+    Ok(ast)
 }
 
 #[cfg(test)]
