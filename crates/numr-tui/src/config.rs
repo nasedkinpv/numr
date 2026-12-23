@@ -67,6 +67,10 @@ pub struct FilesConfig {
 impl Config {
     /// Get the config file path
     pub fn path() -> Option<PathBuf> {
+        // Tests toggle preferences, which saves them: never into the developer's own config.
+        if cfg!(test) {
+            return None;
+        }
         ProjectDirs::from("", "", "numr").map(|dirs| dirs.config_dir().join("config.toml"))
     }
 
