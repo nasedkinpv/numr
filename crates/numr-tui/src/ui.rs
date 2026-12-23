@@ -543,7 +543,10 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         crate::app::FetchStatus::Error(_) => palette::ERROR,
         crate::app::FetchStatus::Idle => palette::DIM,
     };
-    right.push("^r".fg(palette::ACCENT));
+    // Ctrl+r is redo in Vim Normal mode.
+    let vim_normal = app.config.preferences.keybinding_mode == KeybindingMode::Vim
+        && app.mode == InputMode::Normal;
+    right.push(if vim_normal { "R" } else { "^r" }.fg(palette::ACCENT));
     right.push(Span::styled(" rates", Style::new().fg(rates_color)));
     if let Some(minutes) = app.rates_age_minutes() {
         let age = if minutes == 0 {

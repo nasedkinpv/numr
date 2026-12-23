@@ -102,7 +102,7 @@ impl App {
     ) -> Result<PathBuf, DocumentError> {
         let path = library.write_new(name, self.document.contents().as_bytes())?;
         self.document.path = Some(path.clone());
-        self.document.dirty = false;
+        self.document.mark_saved();
         self.load_failed = false;
         Ok(path)
     }

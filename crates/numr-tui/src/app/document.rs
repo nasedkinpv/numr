@@ -1,5 +1,6 @@
 //! The open document: its lines, results and the text derived from them.
 
+use super::history::{Cursor, EditGroup, History, Text};
 use numr_core::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, RateError, Value};
 use numr_editor::{char_to_byte_idx, Names};
@@ -32,6 +33,9 @@ pub(super) struct Document {
     /// Whether the last line is that added line, still untouched. It is not
     /// part of the saved document.
     transient_line: bool,
+    /// What the last load or save left in the file
+    saved_contents: String,
+    history: History,
     pub(super) engine: Engine,
     pub(super) display_options: DisplayOptions,
 }
@@ -56,10 +60,13 @@ impl Document {
             persist_rates: true,
             trailing_empty_line: false,
             transient_line: false,
+            saved_contents: String::new(),
+            history: History::default(),
             engine: Engine::new(),
             display_options: DisplayOptions::default(),
         };
         document.refresh_results();
+        document.start_history();
         document
     }
 
@@ -78,10 +85,13 @@ impl Document {
             persist_rates: false,
             trailing_empty_line: false,
             transient_line: false,
+            saved_contents: String::new(),
+            history: History::default(),
             engine: Engine::new(),
             display_options: DisplayOptions::default(),
         };
         document.refresh_results();
+        document.start_history();
         document
     }
 
@@ -155,7 +165,7 @@ impl Document {
                 self.lines.push(String::new());
             }
             self.refresh_results();
-            self.dirty = false;
+            self.start_history();
         }
         Ok(())
     }
@@ -169,7 +179,7 @@ impl Document {
             self.lines = vec![String::new()];
             self.transient_line = false;
             self.refresh_results();
-            self.dirty = false;
+            self.start_history();
             return Ok(());
         }
         let previous = self.path.replace(path);
@@ -193,8 +203,55 @@ impl Document {
             io::Error::new(io::ErrorKind::InvalidInput, "document has no save path")
         })?;
         atomic_write(path, self.contents().as_bytes())?;
-        self.dirty = false;
+        self.mark_saved();
         Ok(())
+    }
+
+    /// The file now has the current contents.
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+        self.saved_contents = self.contents();
+    }
+
+    /// Another text was opened: it is unmodified and has nothing to undo.
+    fn start_history(&mut self) {
+        self.mark_saved();
+        self.history = History::new(Text {
+            lines: self.lines.clone(),
+            transient_line: self.transient_line,
+        });
+    }
+
+    /// Make the changes since the last call one undo step.
+    pub fn record_edit(&mut self, cursors: (Cursor, Cursor), group: Option<EditGroup>) {
+        self.history
+            .record(&self.lines, self.transient_line, cursors, group);
+    }
+
+    /// The next edit is undone on its own, even if it continues the last one.
+    pub fn close_edit_group(&mut self) {
+        self.history.close_group();
+    }
+
+    /// Undo the last recorded edit. Returns the cursor from before it.
+    pub fn undo(&mut self) -> Option<Cursor> {
+        let restored = self.history.undo();
+        self.restore(restored)
+    }
+
+    /// Repeat the last undone edit. Returns the cursor from after it.
+    pub fn redo(&mut self) -> Option<Cursor> {
+        let restored = self.history.redo();
+        self.restore(restored)
+    }
+
+    fn restore(&mut self, restored: Option<(Text, Cursor)>) -> Option<Cursor> {
+        let (text, cursor) = restored?;
+        self.lines = text.lines;
+        self.transient_line = text.transient_line;
+        self.dirty = self.contents() != self.saved_contents;
+        self.refresh_results();
+        Some(cursor)
     }
 
     /// Load the rate cache, returning the age of the loaded rates.
@@ -335,7 +392,7 @@ impl Document {
             lines
         };
         self.refresh_results();
-        self.dirty = false;
+        self.start_history();
     }
 
     // NOTE: Re-evaluates all lines from scratch on every edit. Could be optimized

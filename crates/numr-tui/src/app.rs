@@ -1,6 +1,7 @@
 //! Application state and logic
 
 mod document;
+mod history;
 mod operations;
 mod popup;
 mod view;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use document::{is_new_file, Document};
+pub use history::EditGroup;
 pub use operations::{DocumentError, UnsavedChanges};
 use view::ViewState;
 
@@ -63,6 +65,8 @@ pub struct App {
     view: ViewState,
     pub mode: InputMode,
     pub pending: PendingCommand,
+    /// Column and line of the cursor before the edit that is being made
+    edit_start: (usize, usize),
     pub fetch_status: FetchStatus,
     pub fetch_start: Option<Instant>,
     /// Freshness of the rates in use and pacing of retries while offline
@@ -415,12 +419,59 @@ impl App {
             .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
     }
 
+    /// Whether a Vim Insert session is running; it is undone as a whole.
+    fn in_insert_session(&self) -> bool {
+        self.config.preferences.keybinding_mode == KeybindingMode::Vim
+            && self.mode == InputMode::Insert
+    }
+
+    /// Note the cursor before a key that may edit the document.
+    pub fn begin_edit(&mut self) {
+        if !self.in_insert_session() {
+            self.edit_start = (self.view.cursor_x, self.view.cursor_y);
+        }
+    }
+
+    /// Record what the key changed as an undo step, or as a part of the open `group`.
+    pub fn end_edit(&mut self, group: Option<EditGroup>) {
+        if !self.in_insert_session() {
+            let cursor = (self.view.cursor_x, self.view.cursor_y);
+            self.document.record_edit((self.edit_start, cursor), group);
+        }
+    }
+
+    /// Start a new undo step with the next edit.
+    pub fn close_edit_group(&mut self) {
+        self.document.close_edit_group();
+    }
+
+    pub fn undo(&mut self) {
+        match self.document.undo() {
+            Some(cursor) => self.move_after_undo(cursor),
+            None => self.set_status("Nothing to undo"),
+        }
+    }
+
+    pub fn redo(&mut self) {
+        match self.document.redo() {
+            Some(cursor) => self.move_after_undo(cursor),
+            None => self.set_status("Nothing to redo"),
+        }
+    }
+
+    fn move_after_undo(&mut self, (x, y): (usize, usize)) {
+        self.view.cursor_x = x;
+        self.view.cursor_y = y;
+        self.view
+            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
+    }
+
     /// Clear the whole document (Ctrl+n)
     pub fn clear_document(&mut self) {
         self.document.clear();
         self.view
             .move_to_first_line(&self.document, self.config.preferences.wrap_mode);
-        self.set_status("Document cleared; quit without saving to restore the file");
+        self.set_status("Document cleared; undo or quit without saving to restore it");
     }
 
     /// Delete the current line
@@ -637,6 +688,7 @@ impl Default for App {
             view: ViewState::default(),
             mode: InputMode::Normal,
             pending: PendingCommand::None,
+            edit_start: (0, 0),
             fetch_status: FetchStatus::Idle,
             fetch_start: None,
             rate_refresh: RefreshState::default(),

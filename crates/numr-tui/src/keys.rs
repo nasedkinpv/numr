@@ -1,6 +1,6 @@
 //! Keyboard handling: which key does what in every mode and popup.
 
-use crate::app::{App, InputMode, KeybindingMode, PendingCommand};
+use crate::app::{App, EditGroup, InputMode, KeybindingMode, PendingCommand};
 use crate::picker::PickerMode;
 use crate::popups;
 use crate::rates::RateFetcher;
@@ -13,8 +13,41 @@ pub enum ControlFlow {
     Exit,
 }
 
-/// Handle a key: an open popup takes it first, then the editing mode.
+/// Handle a key and record what it changed, so that it can be undone.
 pub fn handle_key(
+    key: KeyEvent,
+    app: &mut App,
+    terminal_height: u16,
+    rate_fetcher: &RateFetcher,
+) -> ControlFlow {
+    let group = edit_group(key, app);
+    app.begin_edit();
+    let flow = dispatch_key(key, app, terminal_height, rate_fetcher);
+    app.end_edit(group);
+    // Typed text is undone word by word.
+    if key.code == KeyCode::Char(' ') {
+        app.close_edit_group();
+    }
+    flow
+}
+
+/// The undo step a key of Standard mode may share with the keys before it. In Vim mode
+/// a Normal command or a whole Insert session is one step.
+fn edit_group(key: KeyEvent, app: &App) -> Option<EditGroup> {
+    if app.config.preferences.keybinding_mode == KeybindingMode::Vim
+        || !accepts_text_input(key.modifiers)
+    {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char(_) => Some(EditGroup::Typing),
+        KeyCode::Backspace | KeyCode::Delete => Some(EditGroup::Erasing),
+        _ => None,
+    }
+}
+
+/// An open popup takes the key first, then the editing mode.
+fn dispatch_key(
     key: KeyEvent,
     app: &mut App,
     terminal_height: u16,
@@ -233,6 +266,8 @@ fn handle_standard_mode(
         KeyCode::Char('a') if ctrl => app.move_to_line_start(),
         KeyCode::Char('e') if ctrl => app.move_to_line_end(),
         KeyCode::Char('g') if ctrl => app.move_to_first_line(),
+        KeyCode::Char('z') if ctrl => app.undo(),
+        KeyCode::Char('y') if ctrl => app.redo(),
         KeyCode::Char('l') if ctrl => app.toggle_line_numbers(),
         KeyCode::Char('z') if alt => app.toggle_wrap(),
         KeyCode::Char('h') if ctrl => app.toggle_header(),
@@ -285,7 +320,16 @@ fn handle_vim_normal_mode(
         PendingCommand::None => {}
     }
 
-    if handle_help(key.code, app, terminal_height) || handle_shared_key(key, app, rate_fetcher) {
+    if handle_help(key.code, app, terminal_height) {
+        return ControlFlow::Continue;
+    }
+    // Vim's redo; `R` refreshes the rates here instead.
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl && key.code == KeyCode::Char('r') {
+        app.redo();
+        return ControlFlow::Continue;
+    }
+    if handle_shared_key(key, app, rate_fetcher) {
         return ControlFlow::Continue;
     }
 
@@ -343,6 +387,8 @@ fn handle_vim_normal_mode(
         KeyCode::Char('d') => app.pending = PendingCommand::Delete,
         KeyCode::Char('D') => app.delete_to_line_end(),
         KeyCode::Char('J') => app.join_with_next_line(),
+        KeyCode::Char('u') if !ctrl => app.undo(),
+        KeyCode::Char('R') => rate_fetcher.request(app),
         // Toggles
         KeyCode::Char('W') => app.toggle_wrap(),
         KeyCode::Char('N') => app.toggle_line_numbers(),
@@ -582,6 +628,106 @@ mod tests {
             );
         }
         assert_eq!(app.lines(), &[String::new()]);
+    }
+
+    /// Press keys: a char is itself, `^x` is Ctrl+x, `<` is Backspace, `\n` Enter and
+    /// `\u{1b}` Esc.
+    fn press(app: &mut App, keys: &str) {
+        let rate_fetcher = RateFetcher::new();
+        let mut keys = keys.chars();
+        while let Some(c) = keys.next() {
+            let event = match c {
+                '^' => modified_key(
+                    KeyCode::Char(keys.next().expect("a key after ^")),
+                    KeyModifiers::CONTROL,
+                ),
+                '<' => key(KeyCode::Backspace),
+                '\n' => key(KeyCode::Enter),
+                '\u{1b}' => key(KeyCode::Esc),
+                c => key(KeyCode::Char(c)),
+            };
+            handle_key(event, app, TERMINAL_HEIGHT, &rate_fetcher);
+        }
+    }
+
+    #[test]
+    fn vim_undoes_commands_and_whole_insert_sessions() {
+        let mut app = App::default();
+        press(&mut app, "ia = 1\nb = 2\nc = 3\u{1b}");
+        assert_eq!(app.lines(), ["a = 1", "b = 2", "c = 3"]);
+
+        press(&mut app, "ggjdd");
+        assert_eq!(app.lines(), ["a = 1", "c = 3"]);
+        press(&mut app, "ggC9\u{1b}");
+        assert_eq!(app.lines(), ["9", "c = 3"]);
+
+        press(&mut app, "Gu");
+        assert_eq!(app.lines(), ["a = 1", "c = 3"]);
+        assert_eq!((app.cursor_x(), app.cursor_y()), (0, 0));
+        press(&mut app, "u");
+        assert_eq!(app.lines(), ["a = 1", "b = 2", "c = 3"]);
+        assert_eq!(app.cursor_y(), 1);
+        press(&mut app, "u");
+        assert_eq!(app.lines(), [""]);
+        assert!(!app.is_dirty());
+        press(&mut app, "u");
+        assert_eq!(app.status_message.as_deref(), Some("Nothing to undo"));
+
+        press(&mut app, "^r^r^r^r");
+        assert_eq!(app.lines(), ["9", "c = 3"]);
+        assert_eq!(app.status_message.as_deref(), Some("Nothing to redo"));
+        assert!(app.is_dirty());
+
+        // A new edit drops what could be redone; keys inside help edit nothing.
+        press(&mut app, "ux^r");
+        assert_eq!(app.lines(), [" = 1", "c = 3"]);
+        press(&mut app, "?u?");
+        assert_eq!(app.lines(), [" = 1", "c = 3"]);
+    }
+
+    #[test]
+    fn standard_mode_undoes_words_deletions_and_clearing() {
+        let mut app = App::default();
+        app.toggle_keybinding_mode();
+        press(&mut app, "tax = 15\n<<<");
+        assert_eq!(app.lines(), ["tax = "]);
+        press(&mut app, "^z");
+        assert_eq!(app.lines(), ["tax = 15", ""]);
+        press(&mut app, "^z^z");
+        assert_eq!(app.lines(), ["tax = "]);
+        press(&mut app, "^y^n");
+        assert_eq!(app.lines(), [""]);
+        press(&mut app, "^z");
+        assert_eq!(app.lines(), ["tax = 15"]);
+        assert_eq!((app.cursor_x(), app.cursor_y()), (8, 0));
+    }
+
+    #[test]
+    fn undo_tracks_the_saved_file_and_stops_at_opening() {
+        let dir = std::env::temp_dir().join(format!("numr-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.numr");
+        std::fs::write(&path, "1\n").unwrap();
+        let mut config = crate::config::Config::default();
+        config.preferences.open_at_end = true;
+        let mut app = App::new(Some(path.clone()), config);
+        app.config.preferences.keybinding_mode = KeybindingMode::Vim;
+        app.mode = InputMode::Normal;
+
+        press(&mut app, "u");
+        assert_eq!(app.lines(), ["1", ""]);
+        press(&mut app, "i2\u{1b}");
+        app.save().unwrap();
+        press(&mut app, "u");
+        assert!(app.is_dirty(), "the file has the undone text");
+        press(&mut app, "^r");
+        assert!(!app.is_dirty());
+
+        // The added empty line is again not a part of the document after an undo.
+        press(&mut app, "u");
+        app.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

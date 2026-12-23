@@ -37,11 +37,12 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `dd` | Delete line |
 | `D` | Delete to end of line |
 | `J` | Join lines |
+| `u` / `Ctrl+r` | Undo / redo; a whole Insert session is one step |
 | `W` / `N` / `H` | Toggle wrap/line numbers/header |
 | `M` | Toggle the centered column |
 | `?` / `F1` | Toggle help |
 | `Ctrl+s` | Save |
-| `Ctrl+r` | Refresh rates |
+| `R` | Refresh rates |
 | `Ctrl+n` | Clear document |
 | `Ctrl+o` | Documents: open, save as, rename, delete |
 | `F12` | Toggle debug |
@@ -61,6 +62,7 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `Arrows` / `PageUp/Down` | Navigate |
 | `Home` / `End` | Line start/end |
 | `Ctrl+s` | Save |
+| `Ctrl+r` | Refresh rates |
 
 ### Standard Mode
 
@@ -79,6 +81,7 @@ Direct input without modal switching.
 | `Cmd+Backspace` / `Ctrl+u` | Delete to line start |
 | `Ctrl+k` | Delete to line end |
 | `Enter` | New line |
+| `Ctrl+z` / `Ctrl+y` | Undo / redo |
 | `Option+z` | Toggle wrap |
 | `Ctrl+l` / `Ctrl+h` | Toggle line numbers/header |
 | `Alt+m` | Toggle the centered column |
@@ -208,7 +211,7 @@ The `[crypto]` section is read only by the TUI and `numr-cli`. numr.cc and the d
 
 Native adapters explicitly load and share `rates.json` in the config directory, with a 1-hour expiry and atomic cache replacement. A cache written before a currency was added to numr or to `[crypto]` is treated as missing, so new currencies get live rates right away. Rates are fetched only for documents that name a currency outside comments; plain math never touches the network. Fiat rates are refreshed after an hour; when a document names a cryptocurrency, rates are refreshed after 10 minutes:
 
-- **TUI**: Loads the cache; while the document names a currency and the rates are too old for it, refreshes them in the background without blocking the event loop, retrying failures after a minute. The footer shows the age of the rates (`rates 3m ago`); `Ctrl+r` still refreshes on demand.
+- **TUI**: Loads the cache; while the document names a currency and the rates are too old for it, refreshes them in the background without blocking the event loop, retrying failures after a minute. The footer shows the age of the rates (`rates 3m ago`); `R` in Vim Normal mode and `Ctrl+r` elsewhere still refresh on demand.
 - **CLI/REPL**: Loads the cache, then fetches right before the first input that names a currency when the cached rates are too old for it; a long REPL session refreshes them the same way.
 - **JSON-RPC server**: Loads the cache at startup; network access occurs only through `reload_rates`.
 
