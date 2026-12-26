@@ -399,31 +399,31 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["ml", "mL", "milliliter", "milliliters"],
         ),
         RuntimeUnitDef::new(
-            d("0.00378541"),
+            d("0.003785411784"),
             Dimensions::length(3),
             "gal",
             &["gal", "gallon", "gallons"],
         ),
         RuntimeUnitDef::new(
-            d("0.000946353"),
+            d("0.000946352946"),
             Dimensions::length(3),
             "qt",
             &["qt", "quart", "quarts"],
         ),
         RuntimeUnitDef::new(
-            d("0.000473176"),
+            d("0.000473176473"),
             Dimensions::length(3),
             "pt",
             &["pt", "pint", "pints"],
         ),
         RuntimeUnitDef::new(
-            d("0.000236588"),
+            d("0.0002365882365"),
             Dimensions::length(3),
             "cup",
             &["cup", "cups"],
         ),
         RuntimeUnitDef::new(
-            d("0.0000295735"),
+            d("0.0000295735295625"),
             Dimensions::length(3),
             "fl oz",
             &["fl oz", "floz", "fluid ounce"],
@@ -460,7 +460,7 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["lb", "lbs", "pound", "pounds"],
         ),
         RuntimeUnitDef::new(
-            d("0.0283495"),
+            d("0.028349523125"),
             Dimensions::mass(1),
             "oz",
             &["oz", "ounce", "ounces"],
@@ -521,7 +521,7 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["m/s", "mps"],
         ),
         RuntimeUnitDef::new(
-            d("0.277778"),
+            d("1000") / d("3600"),
             Dimensions {
                 length: 1,
                 time: -1,
@@ -541,7 +541,7 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["mph"],
         ),
         RuntimeUnitDef::new(
-            d("0.514444"),
+            d("1852") / d("3600"),
             Dimensions {
                 length: 1,
                 time: -1,
@@ -630,7 +630,7 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["n", "N", "newton", "newtons"],
         ),
         RuntimeUnitDef::new(
-            d("4.44822"),
+            d("4.4482216152605"),
             Dimensions {
                 mass: 1,
                 length: 1,
@@ -742,7 +742,7 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["mw", "MW", "megawatt", "megawatts"],
         ),
         RuntimeUnitDef::new(
-            d("745.7"),
+            d("745.69987158227022"),
             Dimensions {
                 mass: 1,
                 length: 2,
@@ -787,7 +787,8 @@ pub static UNITS: LazyLock<Vec<RuntimeUnitDef>> = LazyLock::new(|| {
             &["bar"],
         ),
         RuntimeUnitDef::new(
-            d("6894.76"),
+            // Pound-force per square inch
+            d("4.4482216152605") / d("0.00064516"),
             Dimensions {
                 mass: 1,
                 length: -1,
@@ -1039,6 +1040,26 @@ mod tests {
         let m = parse_unit("m").unwrap();
         let result = km.try_convert_to(d("1"), &m).unwrap().unwrap();
         assert_eq!(result, d("1000"));
+    }
+
+    #[test]
+    fn test_unit_ratios_are_exact() {
+        for (value, from, expected, to) in [
+            ("16", "oz", "1", "lb"),
+            ("100000", "oz", "6250", "lb"),
+            ("4", "qt", "1", "gal"),
+            ("8", "pt", "1", "gal"),
+            ("16", "cup", "1", "gal"),
+            ("128", "fl oz", "1", "gal"),
+            ("36", "km/h", "10", "m/s"),
+            ("10", "knot", "18.52", "km/h"),
+            ("0.00064516", "psi", "4.4482216152605", "Pa"),
+        ] {
+            let from = parse_unit(from).unwrap();
+            let to = parse_unit(to).unwrap();
+            let result = from.try_convert_to(d(value), &to).unwrap().unwrap();
+            assert_eq!(result.round_dp(20), d(expected), "{value} {from} in {to}");
+        }
     }
 
     #[test]
