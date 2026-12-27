@@ -134,40 +134,23 @@ impl TerminalSession {
         }
         self.active = false;
 
-        let mut first_error = None;
-        remember_first_error(
-            disable_features(self.terminal.backend_mut(), self.keyboard_enhancement),
-            &mut first_error,
-        );
-        if let Err(error) = ratatui::try_restore() {
-            remember_first_error(Err(error), &mut first_error);
-            // try_restore short-circuits if disabling raw mode fails. Still
-            // attempt the lower-impact screen cleanup before returning.
-            remember_first_error(
-                execute!(
-                    self.terminal.backend_mut(),
-                    crossterm::terminal::LeaveAlternateScreen
-                ),
-                &mut first_error,
+        // Every step runs even if an earlier one fails; the first error is reported.
+        let features = disable_features(self.terminal.backend_mut(), self.keyboard_enhancement);
+        let screen = ratatui::try_restore().inspect_err(|_| {
+            // It stops when leaving raw mode fails, before it leaves the screen.
+            let _ = execute!(
+                self.terminal.backend_mut(),
+                crossterm::terminal::LeaveAlternateScreen
             );
-        }
-        remember_first_error(self.terminal.show_cursor(), &mut first_error);
-
-        first_error.map_or(Ok(()), Err)
+        });
+        let cursor = self.terminal.show_cursor();
+        features.and(screen).and(cursor)
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         let _ = self.restore();
-    }
-}
-
-fn remember_first_error(result: io::Result<()>, first_error: &mut Option<io::Error>) {
-    if let Err(error) = result {
-        if first_error.is_none() {
-            *first_error = Some(error);
-        }
     }
 }
 
@@ -281,21 +264,4 @@ fn update_cursor_style(stdout: &mut io::Stdout, app: &App) -> io::Result<()> {
         InputMode::Normal | InputMode::Visual { .. } => SetCursorStyle::DefaultUserShape,
     };
     execute!(stdout, style)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_terminal_error_is_not_masked_by_cleanup_errors() {
-        let mut first = None;
-        remember_first_error(
-            Err(io::Error::new(io::ErrorKind::BrokenPipe, "first")),
-            &mut first,
-        );
-        remember_first_error(Err(io::Error::other("second")), &mut first);
-
-        assert_eq!(first.unwrap().to_string(), "first");
-    }
 }

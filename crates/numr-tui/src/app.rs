@@ -430,23 +430,11 @@ impl App {
 
     /// Delete whitespace and the previous word, matching terminal Alt+Backspace/Ctrl+W.
     pub fn delete_word_backward(&mut self) {
-        if self.view.cursor_x == 0 {
-            self.delete_char();
-            return;
-        }
-
-        let line = self.document.line(self.view.cursor_y).unwrap_or("");
-        let before: Vec<char> = line.chars().take(self.view.cursor_x).collect();
-        let word_end = before
-            .iter()
-            .rposition(|c| !c.is_whitespace())
-            .map_or(0, |i| i + 1);
-        let word_start = before[..word_end]
-            .iter()
-            .rposition(|c| c.is_whitespace())
-            .map_or(0, |i| i + 1);
-        let (line, column) = self.position();
-        self.type_over((line, word_start), (line, column), &[]);
+        self.erase(if self.view.cursor_x == 0 {
+            Self::move_left
+        } else {
+            Self::move_word_backward
+        });
     }
 
     /// Delete from the cursor to the beginning of the current line.

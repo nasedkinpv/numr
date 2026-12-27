@@ -222,6 +222,9 @@ impl App {
             .split('\n')
             .map(|line| line.chars().filter(|c| !c.is_control()).collect())
             .collect();
+        if lines == [""] {
+            return;
+        }
         let cursor = self.position();
         let selection = self.selection();
         if selection.is_some() {

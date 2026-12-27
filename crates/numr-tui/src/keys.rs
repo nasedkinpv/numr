@@ -55,9 +55,11 @@ pub fn handle_scroll(delta: isize, app: &mut App, terminal_height: u16) {
     if app.show_quit_confirmation {
         return;
     }
-    if let Some(picker) = &app.picker {
+    if let Some(picker) = &mut app.picker {
         if picker.mode == PickerMode::Browse {
-            app.picker_move(delta);
+            // Unlike the arrow keys, a flick of the wheel stops at the ends.
+            picker.selected = picker.selected.saturating_add_signed(delta);
+            picker.clamp_selection();
         }
     } else if app.show_help {
         let key = if delta > 0 {
@@ -938,7 +940,7 @@ mod tests {
             (Standard, "", "ц\u{1b}🧮", "ц🧮1 + 2\n3", (2, 0)),
             (Vim, "v", "9", "9 + 2\n3", (1, 0)),
             (Vim, "V", "7\n8\n", "7\n8\n3", (1, 1)),
-            (Vim, "Vj", "", "", (0, 0)),
+            (Vim, "Vj", "\n", "", (0, 0)),
         ] {
             let mut app = App::default();
             app.set_lines_for_test(vec!["1 + 2".into(), "3".into()]);
@@ -980,6 +982,19 @@ mod tests {
     }
 
     #[test]
+    fn pasting_nothing_keeps_the_selection() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["123".into()]);
+        press(&mut app, "vl");
+        handle_paste("", &mut app);
+        handle_paste("\u{1b}", &mut app);
+        assert_eq!(app.lines(), ["123"]);
+        assert!(matches!(app.mode, InputMode::Visual { .. }));
+        handle_paste("4", &mut app);
+        assert_eq!(app.lines(), ["43"]);
+    }
+
+    #[test]
     fn the_wheel_scrolls_what_is_on_top() {
         let mut app = App::default();
         app.set_lines_for_test(vec!["1".into(), "2".into(), "3".into()]);
@@ -989,7 +1004,17 @@ mod tests {
         handle_scroll(1, &mut app, TERMINAL_HEIGHT);
         assert_eq!((app.cursor_y(), app.help_scroll), (1, 1));
         press(&mut app, "?^o");
-        handle_scroll(-1, &mut app, TERMINAL_HEIGHT);
+        let entry = |name: &str| crate::picker::PickerEntry {
+            name: name.into(),
+            path: name.into(),
+            modified: None,
+            is_start: false,
+        };
+        app.picker.as_mut().unwrap().entries = vec![entry("a"), entry("b")];
+        for (delta, selected) in [(1, 1), (1, 1), (-1, 0), (-1, 0)] {
+            handle_scroll(delta, &mut app, TERMINAL_HEIGHT);
+            assert_eq!(app.picker.as_ref().unwrap().selected, selected);
+        }
         assert_eq!(app.cursor_y(), 1);
         app.close_picker();
         handle_scroll(-1, &mut app, TERMINAL_HEIGHT);

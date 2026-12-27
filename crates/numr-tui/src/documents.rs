@@ -22,6 +22,9 @@ pub const EXTENSION: &str = "numr";
 
 /// Folder of the named documents: `<config dir>/numr/docs`.
 pub fn docs_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some("/numr-no-such-folder".into()); // never the developer's own documents
+    }
     ProjectDirs::from("", "", "numr").map(|dirs| dirs.config_dir().join("docs"))
 }
 

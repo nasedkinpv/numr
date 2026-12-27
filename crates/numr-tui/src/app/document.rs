@@ -258,12 +258,7 @@ impl Document {
     /// Re-evaluate all lines after a user edit and note whether the file differs now.
     pub fn recalculate(&mut self) {
         self.dirty = self.contents() != self.saved_contents;
-        self.recompute_results();
-    }
-
-    /// Re-evaluate all lines without marking dirty (for loads, rate updates, etc.)
-    pub fn refresh_results(&mut self) {
-        self.recompute_results();
+        self.refresh_results();
     }
 
     /// The text between two positions, as one string per line it touches.
@@ -301,11 +296,8 @@ impl Document {
         // is started on it while it is empty.
         self.transient_line &= range.end < self.lines.len()
             || (range.len() == 1
-                && match lines.len() {
-                    0 => false,
-                    1 => true,
-                    _ => self.lines.last().is_some_and(String::is_empty),
-                });
+                && (lines.len() == 1
+                    || lines.len() > 1 && self.lines.last().is_some_and(String::is_empty)));
         self.lines.splice(range, lines.iter().cloned());
         if self.lines.is_empty() {
             self.lines.push(String::new());
@@ -316,9 +308,7 @@ impl Document {
     /// Replace the document with one empty line. The file on disk is untouched until the
     /// next save, so quitting without saving still recovers the old contents.
     pub fn clear(&mut self) {
-        self.lines = vec![String::new()];
-        self.transient_line = false;
-        self.recalculate();
+        self.replace_lines(0..self.lines.len(), &[]);
     }
 
     #[cfg(test)]
@@ -336,7 +326,7 @@ impl Document {
     // to re-eval from the dirty line onward using engine state snapshots, but at
     // typical document sizes (<100 lines) this completes in ~1ms. Not worth the
     // complexity of incremental eval until users report actual lag.
-    fn recompute_results(&mut self) {
+    pub fn refresh_results(&mut self) {
         // Terminate every editor line so `str::lines` also retains the final
         // empty line (including the one-line empty document).
         let mut content = self.lines.join("\n");
