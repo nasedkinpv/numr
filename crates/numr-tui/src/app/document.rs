@@ -1,6 +1,6 @@
 //! The open document: its lines, results and the text derived from them.
 
-use super::history::{EditGroup, History, Text};
+use super::history::{EditGroup, History};
 use numr_core::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, RateError, Value};
 use numr_editor::{char_to_byte_idx, Names};
@@ -175,7 +175,8 @@ impl Document {
         result
     }
 
-    /// The file contents a save writes: everything but an empty transient line.
+    /// The file contents a save writes. If numr added a line on opening, one empty last
+    /// line is not written.
     pub fn contents(&self) -> String {
         let unused = self.transient_line && self.lines.last().is_some_and(String::is_empty);
         let end = self.lines.len() - usize::from(unused);
@@ -202,16 +203,12 @@ impl Document {
     /// Another text was opened: it is unmodified and has nothing to undo.
     fn start_history(&mut self) {
         self.mark_saved();
-        self.history = History::new(Text {
-            lines: self.lines.clone(),
-            transient_line: self.transient_line,
-        });
+        self.history = History::new(self.lines.clone());
     }
 
     /// Make the changes since the last call one undo step.
     pub fn record_edit(&mut self, cursors: (Position, Position), group: Option<EditGroup>) {
-        self.history
-            .record(&self.lines, self.transient_line, cursors, group);
+        self.history.record(&self.lines, cursors, group);
     }
 
     /// The next edit is undone on its own, even if it continues the last one.
@@ -231,12 +228,10 @@ impl Document {
         self.restore(restored)
     }
 
-    fn restore(&mut self, restored: Option<(Text, Position)>) -> Option<Position> {
-        let (text, cursor) = restored?;
-        self.lines = text.lines;
-        self.transient_line = text.transient_line;
-        self.dirty = self.contents() != self.saved_contents;
-        self.refresh_results();
+    fn restore(&mut self, restored: Option<(Vec<String>, Position)>) -> Option<Position> {
+        let (lines, cursor) = restored?;
+        self.lines = lines;
+        self.recalculate();
         Some(cursor)
     }
 
@@ -292,12 +287,6 @@ impl Document {
 
     /// Replace whole lines; the document always keeps at least one.
     pub fn replace_lines(&mut self, range: std::ops::Range<usize>, lines: &[String]) {
-        // The last line stays the added one when it is edited on its own, or when a line
-        // is started on it while it is empty.
-        self.transient_line &= range.end < self.lines.len()
-            || (range.len() == 1
-                && (lines.len() == 1
-                    || lines.len() > 1 && self.lines.last().is_some_and(String::is_empty)));
         self.lines.splice(range, lines.iter().cloned());
         if self.lines.is_empty() {
             self.lines.push(String::new());

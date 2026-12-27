@@ -5,13 +5,6 @@ use super::document::Position;
 /// Oldest edits are forgotten beyond this many.
 const MAX_EDITS: usize = 500;
 
-/// Everything about the text that an undo has to restore.
-#[derive(Clone, Default)]
-pub(super) struct Text {
-    pub lines: Vec<String>,
-    pub transient_line: bool,
-}
-
 /// Edits of one kind that continue at the same place are undone together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditGroup {
@@ -20,16 +13,16 @@ pub enum EditGroup {
 }
 
 struct Edit {
-    /// The text on the other side of the edit: before it in `undo`, after it in `redo`.
-    other: Text,
+    /// The lines on the other side of the edit: before it in `undo`, after it in `redo`.
+    other: Vec<String>,
     before: Position,
     after: Position,
 }
 
 #[derive(Default)]
 pub(super) struct History {
-    /// The text as of the last recorded edit
-    current: Text,
+    /// The lines as of the last recorded edit
+    current: Vec<String>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// The group that is still open and the cursor where it can be continued
@@ -37,9 +30,9 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn new(text: Text) -> Self {
+    pub fn new(lines: Vec<String>) -> Self {
         Self {
-            current: text,
+            current: lines,
             ..Self::default()
         }
     }
@@ -48,19 +41,13 @@ impl History {
     pub fn record(
         &mut self,
         lines: &[String],
-        transient_line: bool,
         (before, after): (Position, Position),
         group: Option<EditGroup>,
     ) {
-        if self.current.lines == lines {
-            self.current.transient_line = transient_line;
+        if self.current == lines {
             return;
         }
-        let text = Text {
-            lines: lines.to_vec(),
-            transient_line,
-        };
-        let other = std::mem::replace(&mut self.current, text);
+        let other = std::mem::replace(&mut self.current, lines.to_vec());
         self.redo.clear();
         let continues = group.is_some_and(|group| self.open_group == Some((group, before)));
         match self.undo.last_mut().filter(|_| continues) {
@@ -84,7 +71,7 @@ impl History {
         self.open_group = None;
     }
 
-    pub fn undo(&mut self) -> Option<(Text, Position)> {
+    pub fn undo(&mut self) -> Option<(Vec<String>, Position)> {
         let mut edit = self.undo.pop()?;
         std::mem::swap(&mut self.current, &mut edit.other);
         let cursor = edit.before;
@@ -93,7 +80,7 @@ impl History {
         Some((self.current.clone(), cursor))
     }
 
-    pub fn redo(&mut self) -> Option<(Text, Position)> {
+    pub fn redo(&mut self) -> Option<(Vec<String>, Position)> {
         let mut edit = self.redo.pop()?;
         std::mem::swap(&mut self.current, &mut edit.other);
         let cursor = edit.after;

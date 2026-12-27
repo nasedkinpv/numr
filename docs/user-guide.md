@@ -172,7 +172,7 @@ By default the TUI asks whether to save when you quit with unsaved changes. Set 
 
 ### Opening at the end
 
-By default the TUI opens a saved document with the cursor on the first line. Set `[preferences] open_at_end = true` to open it on an empty line after the last calculation, ready for the next one. The added line is transient: if it is still the empty last line when you save, it is not written, so opening and saving leaves the file unchanged. Blank lines you saved at the end are kept as they are, and when the document already ends with one, the cursor goes there instead of adding another.
+By default the TUI opens a saved document with the cursor on the first line. Set `[preferences] open_at_end = true` to open it on an empty line after the last calculation, ready for the next one. When numr adds that line, one empty line at the end is not written on save, so opening and saving leaves the file unchanged. Blank lines you saved at the end are kept as they are, and when the document already ends with one, the cursor goes there instead of adding another.
 
 ### Display precision
 

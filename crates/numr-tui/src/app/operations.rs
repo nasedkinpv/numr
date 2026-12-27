@@ -184,15 +184,15 @@ mod tests {
         app.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "x = 1\n\n\n");
 
-        // Text typed on the transient line is saved; new trailing lines are kept.
+        // Text typed on the added line is saved; the empty line after it is not.
         fs::write(&path, "x = 1\n").unwrap();
         let mut app = App::new(Some(path.clone()), config.clone());
         app.insert_char('2');
         app.new_line();
         app.save().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 1\n2\n\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 1\n2\n");
 
-        // Edits elsewhere do not turn the transient line into a saved one.
+        // Edits elsewhere do not change that.
         fs::write(&path, "1\n2\n").unwrap();
         let mut app = App::new(Some(path.clone()), config.clone());
         app.move_to_first_line();
@@ -200,7 +200,6 @@ mod tests {
         app.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "\n1\n2\n");
 
-        // A blank line the user added stays, even if the line count is unchanged.
         fs::write(&path, "1\n2\n").unwrap();
         let mut app = App::new(Some(path.clone()), config.clone());
         app.move_to_first_line();
@@ -209,9 +208,9 @@ mod tests {
         app.insert_char('9');
         app.new_line();
         app.save().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "2\n9\n\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2\n9\n");
 
-        // What happens on the added line and the blank line before it decides what is saved.
+        // Whatever the edit, exactly one empty last line is left out.
         for (edit, saved) in [
             (
                 (|app| {
@@ -227,7 +226,7 @@ mod tests {
                     app.delete_char();
                     app.delete_char();
                 },
-                "1\n\n2\n\n",
+                "1\n\n2\n",
             ),
             (|app| app.new_line(), "1\n\n2\n\n"),
             (
@@ -235,14 +234,14 @@ mod tests {
                     app.delete_char();
                     app.delete_char();
                 },
-                "1\n\n\n",
+                "1\n\n",
             ),
             (
                 |app| {
                     app.new_line();
                     app.operate(Operator::Delete, |_| {}, Span::Lines);
                 },
-                "1\n\n2\n\n",
+                "1\n\n2\n",
             ),
             (|app| app.clear_document(), "\n"),
         ] {
