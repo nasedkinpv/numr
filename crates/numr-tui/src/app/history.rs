@@ -1,7 +1,6 @@
 //! Undo history: the document before each edit, with the cursor on both sides of it.
 
-/// Column and line.
-pub(super) type Cursor = (usize, usize);
+use super::document::Position;
 
 /// Oldest edits are forgotten beyond this many.
 const MAX_EDITS: usize = 500;
@@ -23,8 +22,8 @@ pub enum EditGroup {
 struct Edit {
     /// The text on the other side of the edit: before it in `undo`, after it in `redo`.
     other: Text,
-    before: Cursor,
-    after: Cursor,
+    before: Position,
+    after: Position,
 }
 
 #[derive(Default)]
@@ -34,7 +33,7 @@ pub(super) struct History {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// The group that is still open and the cursor where it can be continued
-    open_group: Option<(EditGroup, Cursor)>,
+    open_group: Option<(EditGroup, Position)>,
 }
 
 impl History {
@@ -50,7 +49,7 @@ impl History {
         &mut self,
         lines: &[String],
         transient_line: bool,
-        (before, after): (Cursor, Cursor),
+        (before, after): (Position, Position),
         group: Option<EditGroup>,
     ) {
         if self.current.lines == lines {
@@ -85,7 +84,7 @@ impl History {
         self.open_group = None;
     }
 
-    pub fn undo(&mut self) -> Option<(Text, Cursor)> {
+    pub fn undo(&mut self) -> Option<(Text, Position)> {
         let mut edit = self.undo.pop()?;
         std::mem::swap(&mut self.current, &mut edit.other);
         let cursor = edit.before;
@@ -94,7 +93,7 @@ impl History {
         Some((self.current.clone(), cursor))
     }
 
-    pub fn redo(&mut self) -> Option<(Text, Cursor)> {
+    pub fn redo(&mut self) -> Option<(Text, Position)> {
         let mut edit = self.redo.pop()?;
         std::mem::swap(&mut self.current, &mut edit.other);
         let cursor = edit.after;

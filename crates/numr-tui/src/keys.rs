@@ -768,7 +768,7 @@ mod tests {
     }
 
     /// Text, keys from the first character of line 2, then the text and cursor (column,
-    /// line) after them. Every case must also be undone by one `u`.
+    /// line) after them. Every case must also be undone by `u`.
     #[test]
     fn vim_operators_take_what_their_motion_covers() {
         let text = "a b\nцена  = 5 🧮\n\nx y";
@@ -912,6 +912,57 @@ mod tests {
         app.set_viewport_size(40, 10);
         press(&mut app, "yG");
         assert_eq!((app.viewport_y(), app.cursor_y()), (0, 0));
+    }
+
+    #[test]
+    fn an_insert_session_ends_with_the_document_it_was_in() {
+        let dir = std::env::temp_dir().join(format!("numr-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("short.numr");
+        std::fs::write(&path, "7\n").unwrap();
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1".into(), "2".into(), "3".into()]);
+        press(&mut app, "Gi");
+        app.open_document(path, crate::app::UnsavedChanges::Refuse)
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        press(&mut app, "8\u{1b}u");
+        assert_eq!((app.cursor_x(), app.cursor_y()), (0, 0));
+        press(&mut app, "dd");
+        assert_eq!(app.lines(), [""]);
+    }
+
+    #[test]
+    fn clearing_in_insert_mode_can_be_undone() {
+        let mut app = App::default();
+        press(&mut app, "i1\n2^n3\u{1b}");
+        assert_eq!(app.lines(), ["3"]);
+        press(&mut app, "u");
+        assert_eq!(app.lines(), ["1", "2"]);
+        assert_eq!((app.cursor_x(), app.cursor_y()), (1, 1));
+        press(&mut app, "u");
+        assert_eq!(app.lines(), [""]);
+    }
+
+    #[test]
+    fn text_typed_and_erased_again_is_not_a_change() {
+        let mut app = App::default();
+        for keys in ["i1<\u{1b}", "dd", "cc\u{1b}"] {
+            press(&mut app, keys);
+            assert!(!app.is_dirty(), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn switching_the_keybinding_mode_cancels_a_pending_command() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1".into(), "2".into()]);
+        press(&mut app, "d");
+        app.toggle_keybinding_mode();
+        app.toggle_keybinding_mode();
+        press(&mut app, "d");
+        assert_eq!(app.lines(), ["1", "2"]);
     }
 
     #[test]

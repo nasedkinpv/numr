@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use document::{is_new_file, Document};
+use document::{is_new_file, Document, Position};
 pub use history::EditGroup;
 pub use operations::{DocumentError, UnsavedChanges};
 use operators::Register;
@@ -41,9 +41,9 @@ const STATUS_TIMEOUT: Duration = Duration::from_millis(3000);
 pub enum InputMode {
     Normal,
     Insert,
-    /// Selecting text between `anchor` (line and column) and the cursor
+    /// Selecting text between `anchor` and the cursor
     Visual {
-        anchor: (usize, usize),
+        anchor: Position,
         whole_lines: bool,
     },
 }
@@ -78,8 +78,8 @@ pub struct App {
     pub mode: InputMode,
     pub pending: PendingCommand,
     register: Register,
-    /// Column and line of the cursor before the edit that is being made
-    edit_start: (usize, usize),
+    /// The cursor before the edit that is being made
+    edit_start: Position,
     pub fetch_status: FetchStatus,
     pub fetch_start: Option<Instant>,
     /// Freshness of the rates in use and pacing of retries while offline
@@ -163,6 +163,18 @@ impl App {
 
     pub fn cursor_y(&self) -> usize {
         self.view.cursor_y()
+    }
+
+    fn position(&self) -> Position {
+        (self.view.cursor_y, self.view.cursor_x)
+    }
+
+    /// Put the cursor at a position, or at the nearest one the document has.
+    fn move_to(&mut self, (line, column): Position) {
+        self.view.cursor_y = line.min(self.document.line_count() - 1);
+        self.view.cursor_x = column.min(self.document.line_char_len(self.view.cursor_y));
+        self.view
+            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
     }
 
     pub fn viewport_x(&self) -> usize {
@@ -379,11 +391,8 @@ impl App {
     pub fn delete_char(&mut self) {
         let line = self.view.cursor_y;
         let char_col = self.view.cursor_x;
-        if let Some((new_y, new_x)) = self.document.delete_char_before(line, char_col) {
-            self.view.cursor_y = new_y;
-            self.view.cursor_x = new_x;
-            self.view
-                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
+        if let Some(cursor) = self.document.delete_char_before(line, char_col) {
+            self.move_to(cursor);
         }
     }
 
@@ -440,15 +449,15 @@ impl App {
     /// Note the cursor before a key that may edit the document.
     pub fn begin_edit(&mut self) {
         if !self.in_insert_session() {
-            self.edit_start = (self.view.cursor_x, self.view.cursor_y);
+            self.edit_start = self.position();
         }
     }
 
     /// Record what the key changed as an undo step, or as a part of the open `group`.
     pub fn end_edit(&mut self, group: Option<EditGroup>) {
         if !self.in_insert_session() {
-            let cursor = (self.view.cursor_x, self.view.cursor_y);
-            self.document.record_edit((self.edit_start, cursor), group);
+            self.document
+                .record_edit((self.edit_start, self.position()), group);
         }
     }
 
@@ -459,24 +468,24 @@ impl App {
 
     pub fn undo(&mut self) {
         match self.document.undo() {
-            Some(cursor) => self.move_after_undo(cursor),
+            Some(cursor) => self.move_to(cursor),
             None => self.set_status("Nothing to undo"),
         }
     }
 
     pub fn redo(&mut self) {
         match self.document.redo() {
-            Some(cursor) => self.move_after_undo(cursor),
+            Some(cursor) => self.move_to(cursor),
             None => self.set_status("Nothing to redo"),
         }
     }
 
-    fn move_after_undo(&mut self, (x, y): (usize, usize)) {
-        self.move_to((y, x));
-    }
-
     /// Clear the whole document (Ctrl+n)
     pub fn clear_document(&mut self) {
+        // Text typed in a running Insert session is an undo step of its own.
+        self.document
+            .record_edit((self.edit_start, self.position()), None);
+        self.edit_start = self.position();
         self.document.clear();
         self.view
             .move_to_first_line(&self.document, self.config.preferences.wrap_mode);
@@ -485,14 +494,9 @@ impl App {
 
     /// Insert a new line
     pub fn new_line(&mut self) {
-        if let Some((new_y, new_x)) = self
-            .document
-            .new_line(self.view.cursor_y, self.view.cursor_x)
-        {
-            self.view.cursor_y = new_y;
-            self.view.cursor_x = new_x;
-            self.view
-                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
+        let (line, column) = self.position();
+        if let Some(cursor) = self.document.new_line(line, column) {
+            self.move_to(cursor);
         }
     }
 
@@ -601,6 +605,7 @@ impl App {
 
     /// Toggle keybinding mode between Vim and Standard
     pub fn toggle_keybinding_mode(&mut self) {
+        self.pending = PendingCommand::None;
         self.config.preferences.keybinding_mode = match self.config.preferences.keybinding_mode {
             KeybindingMode::Vim => {
                 self.mode = InputMode::Insert;
@@ -944,7 +949,7 @@ mod tests {
         app.document.refresh_results();
         assert!(!app.is_dirty());
 
-        app.document.recalculate();
+        app.insert_char('1');
         assert!(app.is_dirty());
 
         app.document.refresh_results();

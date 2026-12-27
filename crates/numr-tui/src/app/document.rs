@@ -1,6 +1,6 @@
 //! The open document: its lines, results and the text derived from them.
 
-use super::history::{Cursor, EditGroup, History, Text};
+use super::history::{EditGroup, History, Text};
 use numr_core::persistence::atomic_write;
 use numr_core::{Decimal, DisplayOptions, Engine, RateError, Value};
 use numr_editor::{char_to_byte_idx, Names};
@@ -75,26 +75,8 @@ impl Document {
 
     #[cfg(test)]
     pub(super) fn from_lines(lines: Vec<String>) -> Self {
-        let mut document = Self {
-            lines: if lines.is_empty() {
-                vec![String::new()]
-            } else {
-                lines
-            },
-            results: Vec::new(),
-            render_state: DocumentRenderState::default(),
-            path: None,
-            dirty: false,
-            persist_rates: false,
-            trailing_empty_line: false,
-            transient_line: false,
-            saved_contents: String::new(),
-            history: History::default(),
-            engine: Engine::new(),
-            display_options: DisplayOptions::default(),
-        };
-        document.refresh_results();
-        document.start_history();
+        let mut document = Self::default();
+        document.set_lines(lines);
         document
     }
 
@@ -226,7 +208,7 @@ impl Document {
     }
 
     /// Make the changes since the last call one undo step.
-    pub fn record_edit(&mut self, cursors: (Cursor, Cursor), group: Option<EditGroup>) {
+    pub fn record_edit(&mut self, cursors: (Position, Position), group: Option<EditGroup>) {
         self.history
             .record(&self.lines, self.transient_line, cursors, group);
     }
@@ -237,18 +219,18 @@ impl Document {
     }
 
     /// Undo the last recorded edit. Returns the cursor from before it.
-    pub fn undo(&mut self) -> Option<Cursor> {
+    pub fn undo(&mut self) -> Option<Position> {
         let restored = self.history.undo();
         self.restore(restored)
     }
 
     /// Repeat the last undone edit. Returns the cursor from after it.
-    pub fn redo(&mut self) -> Option<Cursor> {
+    pub fn redo(&mut self) -> Option<Position> {
         let restored = self.history.redo();
         self.restore(restored)
     }
 
-    fn restore(&mut self, restored: Option<(Text, Cursor)>) -> Option<Cursor> {
+    fn restore(&mut self, restored: Option<(Text, Position)>) -> Option<Position> {
         let (text, cursor) = restored?;
         self.lines = text.lines;
         self.transient_line = text.transient_line;
@@ -272,12 +254,12 @@ impl Document {
         Ok(())
     }
 
-    /// Re-evaluate all lines after a user edit. Marks document as dirty.
+    /// Re-evaluate all lines after a user edit and note whether the file differs now.
     pub fn recalculate(&mut self) {
-        self.dirty = true;
         // Typing on the added line, or deleting it, ends its special treatment.
         self.transient_line &=
             self.lines.len() > 1 && self.lines.last().is_some_and(String::is_empty);
+        self.dirty = self.contents() != self.saved_contents;
         self.recompute_results();
     }
 
@@ -622,7 +604,7 @@ mod tests {
 
         let mut document = Document::from_lines(vec!["replacement".into()]);
         document.path = Some(destination.clone());
-        document.recalculate();
+        document.insert_char(0, 0, '1');
         let error = document.save().unwrap_err();
 
         assert!(!error.to_string().is_empty());

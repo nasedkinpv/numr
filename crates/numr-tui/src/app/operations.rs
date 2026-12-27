@@ -76,6 +76,8 @@ impl App {
         } else {
             self.move_to_first_line();
         }
+        // An Insert session goes on, but its edits now belong to this document.
+        self.edit_start = self.position();
     }
 
     /// Create an empty document called `name` in `library` and open it.

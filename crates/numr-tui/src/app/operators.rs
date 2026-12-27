@@ -98,7 +98,7 @@ impl App {
             Operator::Yank => self.move_to(start),
             Operator::Delete => {
                 self.document.replace_lines(first..last + 1, &[]);
-                self.move_to((first.min(self.document.line_count() - 1), 0));
+                self.move_to((first, 0));
             }
             Operator::Change => {
                 self.document
@@ -229,17 +229,6 @@ impl App {
             end_of_put(at, lines)
         };
         self.move_to(cursor);
-    }
-
-    fn position(&self) -> Position {
-        (self.view.cursor_y, self.view.cursor_x)
-    }
-
-    pub(super) fn move_to(&mut self, (line, column): Position) {
-        self.view.cursor_y = line;
-        self.view.cursor_x = column;
-        self.view
-            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
     }
 }
 
