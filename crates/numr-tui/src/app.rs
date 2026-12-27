@@ -78,6 +78,8 @@ pub struct App {
     pub mode: InputMode,
     pub pending: PendingCommand,
     register: Register,
+    /// Yanked text that the event loop has yet to copy to the system clipboard
+    pub yanked: Option<String>,
     /// The cursor before the edit that is being made
     edit_start: Position,
     pub fetch_status: FetchStatus,
@@ -692,6 +694,7 @@ impl Default for App {
             mode: InputMode::Normal,
             pending: PendingCommand::None,
             register: Register::default(),
+            yanked: None,
             edit_start: (0, 0),
             fetch_status: FetchStatus::Idle,
             fetch_start: None,

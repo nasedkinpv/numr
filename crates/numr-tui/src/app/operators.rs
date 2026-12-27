@@ -74,10 +74,7 @@ impl App {
 
     fn operate_on_text(&mut self, operator: Operator, start: Position, end: Position) {
         if start < end {
-            self.register = Register {
-                lines: self.document.text(start, end),
-                whole_lines: false,
-            };
+            self.fill_register(operator, self.document.text(start, end), false);
             if operator != Operator::Yank {
                 self.document.replace_text(start, end, &[]);
             }
@@ -88,12 +85,20 @@ impl App {
         }
     }
 
+    /// Keep the text for `p`. Only a yank also goes to the system clipboard: a deletion
+    /// must not replace what was copied elsewhere.
+    fn fill_register(&mut self, operator: Operator, lines: Vec<String>, whole_lines: bool) {
+        if operator == Operator::Yank {
+            let line_end = if whole_lines { "\n" } else { "" };
+            self.yanked = Some(lines.join("\n") + line_end);
+        }
+        self.register = Register { lines, whole_lines };
+    }
+
     fn operate_on_lines(&mut self, operator: Operator, start: Position, last: usize) {
         let first = start.0;
-        self.register = Register {
-            lines: self.document.lines()[first..=last].to_vec(),
-            whole_lines: true,
-        };
+        let lines = self.document.lines()[first..=last].to_vec();
+        self.fill_register(operator, lines, true);
         match operator {
             Operator::Yank => self.move_to(start),
             Operator::Delete => {
@@ -210,6 +215,33 @@ impl App {
         } else {
             Register { lines, whole_lines }
         };
+    }
+
+    /// Insert text from the terminal at the cursor or over the selection. The cursor goes
+    /// after it, as if it was typed.
+    pub fn paste(&mut self, text: &str) {
+        // Terminals send Enter for a line break; numr draws no tabs.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut lines: Vec<String> = text
+            .replace('\t', " ")
+            .split('\n')
+            .map(|line| line.chars().filter(|c| !c.is_control()).collect())
+            .collect();
+        let cursor = self.position();
+        let (start, end, whole_lines) = self.selection().unwrap_or((cursor, cursor, false));
+        if self.selection().is_some() {
+            self.mode = InputMode::Normal;
+        }
+        if whole_lines && lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        self.document.replace_text(start, end, &lines);
+        let last_len = lines.last().map_or(0, |line| line.chars().count());
+        self.move_to(if lines.len() > 1 {
+            (start.0 + lines.len() - 1, last_len)
+        } else {
+            (start.0, start.1 + last_len)
+        });
     }
 
     /// Put the register before or after the cursor; whole lines go above or below its line.

@@ -31,6 +31,25 @@ pub fn handle_key(
     flow
 }
 
+/// Text pasted into the terminal: never commands, and one undo step.
+pub fn handle_paste(text: &str, app: &mut App) {
+    if app.show_quit_confirmation || app.show_help {
+        return;
+    }
+    if app.picker.is_some() {
+        // Only into a text field: a pasted `y` must not answer a question.
+        let line = text.split(['\r', '\n']).next().unwrap_or("");
+        for c in line.chars().filter(|c| !c.is_control()) {
+            app.picker_type(c);
+        }
+        return;
+    }
+    app.pending = PendingCommand::None;
+    app.begin_edit();
+    app.paste(text);
+    app.end_edit(None);
+}
+
 /// The undo step a key of Standard mode may share with the keys before it. In Vim mode
 /// a Normal command or a whole Insert session is one step.
 fn edit_group(key: KeyEvent, app: &App) -> Option<EditGroup> {
@@ -883,6 +902,73 @@ mod tests {
         press(&mut app, "GV^n");
         assert_eq!(app.mode, InputMode::Normal);
         assert_eq!(app.selected_columns(0), None);
+    }
+
+    /// Mode, keys, pasted text, then the text and cursor (column, line) after it.
+    #[test]
+    fn pasted_text_is_never_run_as_commands() {
+        use KeybindingMode::{Standard, Vim};
+        for (mode, keys, pasted, expected, cursor) in [
+            (Vim, "l", "dd\ru", "1dd\nu + 2\n3", (1, 1)),
+            (Vim, "d", "d", "d1 + 2\n3", (1, 0)),
+            (Vim, "A", "\t5\r\n6\n", "1 + 2 5\n6\n\n3", (0, 2)),
+            (Standard, "", "ц\u{1b}🧮", "ц🧮1 + 2\n3", (2, 0)),
+            (Vim, "v", "9", "9 + 2\n3", (1, 0)),
+            (Vim, "V", "7\n8\n", "7\n8\n3", (1, 1)),
+            (Vim, "Vj", "", "", (0, 0)),
+        ] {
+            let mut app = App::default();
+            app.set_lines_for_test(vec!["1 + 2".into(), "3".into()]);
+            if mode == Standard {
+                app.toggle_keybinding_mode();
+            }
+            press(&mut app, keys);
+            handle_paste(pasted, &mut app);
+            assert_eq!(app.lines().join("\n"), expected, "{pasted:?}");
+            assert_eq!((app.cursor_x(), app.cursor_y()), cursor, "{pasted:?}");
+            press(&mut app, if mode == Vim { "\u{1b}u" } else { "^z" });
+            assert_eq!(app.lines(), ["1 + 2", "3"], "one undo step: {pasted:?}");
+        }
+    }
+
+    #[test]
+    fn pasting_does_not_answer_questions() {
+        let mut app = App::default();
+        app.insert_char('1');
+        app.show_quit_confirmation = true;
+        handle_paste("n", &mut app);
+        assert!(app.show_quit_confirmation);
+        assert_eq!(app.lines(), ["1"]);
+
+        app.show_quit_confirmation = false;
+        app.open_picker();
+        let picker = app.picker.as_mut().unwrap();
+        picker.mode = PickerMode::ConfirmDelete {
+            path: "/numr-no-such-file".into(),
+            name: "x".into(),
+        };
+        handle_paste("y", &mut app);
+        let picker = app.picker.as_mut().unwrap();
+        assert!(matches!(picker.mode, PickerMode::ConfirmDelete { .. }));
+        picker.mode = PickerMode::Browse;
+        handle_paste("trip\nq", &mut app);
+        assert_eq!(app.picker.as_ref().unwrap().field(), "trip");
+        assert_eq!(app.lines(), ["1"]);
+    }
+
+    #[test]
+    fn only_yanked_text_goes_to_the_system_clipboard() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1 + 2".into(), "3".into()]);
+        for (keys, yanked) in [
+            ("yw", Some("1 ")),
+            ("Vjy", Some("1 + 2\n3\n")),
+            ("vjy", Some("1 + 2\n3")),
+            ("xddp", None),
+        ] {
+            press(&mut app, keys);
+            assert_eq!(app.yanked.take().as_deref(), yanked, "{keys:?}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! numr TUI - Terminal User Interface for the numr calculator
 
 mod app;
+mod clipboard;
 mod config;
 mod documents;
 mod keys;
@@ -14,8 +15,8 @@ mod ui;
 use crossterm::{
     cursor::SetCursorStyle,
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::supports_keyboard_enhancement,
@@ -27,7 +28,7 @@ use std::time::Duration;
 use app::{App, InputMode, KeybindingMode};
 use clap::Parser;
 use directories::ProjectDirs;
-use keys::{handle_key, ControlFlow};
+use keys::{handle_key, handle_paste, ControlFlow};
 use ratatui::layout::Rect;
 use rates::RateFetcher;
 use std::path::PathBuf;
@@ -77,6 +78,7 @@ impl TerminalSession {
             execute!(
                 session.terminal.backend_mut(),
                 EnableMouseCapture,
+                EnableBracketedPaste,
                 SetCursorStyle::DefaultUserShape
             )?;
             if matches!(supports_keyboard_enhancement(), Ok(true)) {
@@ -118,6 +120,7 @@ impl TerminalSession {
         remember_first_error(
             execute!(
                 self.terminal.backend_mut(),
+                DisableBracketedPaste,
                 DisableMouseCapture,
                 SetCursorStyle::DefaultUserShape
             ),
@@ -232,7 +235,13 @@ fn run_app(
                     if handle_key(key, app, terminal_height, rate_fetcher) == ControlFlow::Exit {
                         return Ok(());
                     }
+                    if let Some(text) = app.yanked.take() {
+                        if clipboard::copy(&text, terminal.backend_mut()).is_err() {
+                            app.set_status("Copy failed");
+                        }
+                    }
                 }
+                Event::Paste(text) => handle_paste(&text, app),
                 Event::Mouse(mouse) => match mouse.kind {
                     event::MouseEventKind::ScrollDown => app.move_down(),
                     event::MouseEventKind::ScrollUp => app.move_up(),

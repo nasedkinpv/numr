@@ -27,7 +27,7 @@ atomic-write-file = "0.3"
 
 # TUI
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
-crossterm = "0.29"
+crossterm = { version = "0.29", features = ["osc52"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }

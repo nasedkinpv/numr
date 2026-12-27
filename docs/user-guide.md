@@ -54,7 +54,9 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `Shift+Tab` | Switch to Standard mode |
 | `q` | Quit |
 
-`p` pastes the last text deleted or copied in Normal mode, also into another document. It does not use the system clipboard.
+`p` pastes the last text deleted or copied in Normal mode, also into another document. `y` also copies to the system clipboard. To paste from it, use your terminal's own paste key, in any mode.
+
+Copying uses `pbcopy`, `wl-copy`, `xclip` or `xsel`. Over SSH, or without them, numr asks the terminal to copy (OSC 52), which some terminals do not support.
 
 #### Insert Mode
 
