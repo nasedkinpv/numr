@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use numr_core::persistence::atomic_write;
 
@@ -21,6 +21,9 @@ pub struct Config {
     /// Extra cryptocurrencies priced by CoinGecko: code -> id, or a table with id and aliases
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub crypto: BTreeMap<String, CryptoConfig>,
+    /// The file exists but could not be read: these are defaults and must not replace it.
+    #[serde(skip)]
+    unreadable: bool,
 }
 
 /// Keybinding mode for the editor
@@ -78,18 +81,25 @@ impl Config {
     /// Returns (Config, Option<warning_message>).
     /// Warning is set if config file exists but has read/parse errors.
     pub fn load() -> (Self, Option<String>) {
-        let Some(path) = Self::path() else {
-            return (Self::default(), None);
-        };
+        match Self::path() {
+            Some(path) => Self::load_from(&path),
+            None => (Self::default(), None),
+        }
+    }
 
-        let content = match fs::read_to_string(&path) {
+    fn load_from(path: &Path) -> (Self, Option<String>) {
+        let unreadable = Self {
+            unreadable: true,
+            ..Self::default()
+        };
+        let content = match fs::read_to_string(path) {
             Ok(c) => c,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return (Self::default(), None); // File doesn't exist - normal case
             }
             Err(e) => {
                 let warning = format!("Could not read config: {e}");
-                return (Self::default(), Some(warning));
+                return (unreadable, Some(warning));
             }
         };
 
@@ -97,7 +107,7 @@ impl Config {
             Ok(config) => (config, None),
             Err(e) => {
                 let warning = format!("Config parse error, using defaults: {e}");
-                (Self::default(), Some(warning))
+                (unreadable, Some(warning))
             }
         }
     }
@@ -111,8 +121,18 @@ impl Config {
             )
         })?;
 
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &Path) -> io::Result<()> {
+        if self.unreadable {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not saved, fix config.toml first",
+            ));
+        }
         let content = toml::to_string_pretty(self).map_err(io::Error::other)?;
-        atomic_write(&path, content.as_bytes())
+        atomic_write(path, content.as_bytes())
     }
 }
 
@@ -187,6 +207,7 @@ mod tests {
                     },
                 ),
             ]),
+            unreadable: false,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -347,6 +368,27 @@ wrap_mode = true
         // Unknown mode should fail to parse (type safety)
         let result: Result<Preferences, _> = toml::from_str("keybinding_mode = \"emacs\"");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_is_never_overwritten() {
+        let path = std::env::temp_dir().join(format!("numr-config-{}.toml", std::process::id()));
+        for broken in ["[preferences]\ndecimals = 99 # mine\n", "[[["] {
+            fs::write(&path, broken).unwrap();
+            let (config, warning) = Config::load_from(&path);
+            assert!(warning.is_some());
+            assert!(config.save_to(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        }
+        fs::write(&path, "[preferences]\nwrap_mode = true\n").unwrap();
+        let (config, warning) = Config::load_from(&path);
+        assert!(warning.is_none() && config.save_to(&path).is_ok());
+        fs::remove_file(&path).unwrap();
+        assert!(
+            Config::load_from(&path).0.save_to(&path).is_ok(),
+            "new file"
+        );
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
