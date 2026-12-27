@@ -1,7 +1,8 @@
-//! Vim operators and the register they fill: delete, change, yank and put.
+//! Vim operators, the selection they can work on, and the register they fill.
 
 use super::document::Position;
 use super::{App, InputMode};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operator {
@@ -68,6 +69,10 @@ impl App {
             end.1 = word.map_or(end.1, |last| start.1 + last + 1);
         }
 
+        self.operate_on_text(operator, start, end);
+    }
+
+    fn operate_on_text(&mut self, operator: Operator, start: Position, end: Position) {
         if start < end {
             self.register = Register {
                 lines: self.document.text(start, end),
@@ -104,6 +109,109 @@ impl App {
         }
     }
 
+    /// Start selecting at the cursor, switch between characters and whole lines, or stop
+    /// when the selection already is of that kind.
+    pub fn toggle_visual(&mut self, whole_lines: bool) {
+        self.mode = match self.mode {
+            InputMode::Visual { whole_lines: w, .. } if w == whole_lines => InputMode::Normal,
+            InputMode::Visual { anchor, .. } => InputMode::Visual {
+                anchor,
+                whole_lines,
+            },
+            _ => InputMode::Visual {
+                anchor: self.position(),
+                whole_lines,
+            },
+        };
+    }
+
+    /// Continue the selection from its other end.
+    pub fn swap_selection_ends(&mut self) {
+        let cursor = self.position();
+        if let InputMode::Visual { anchor, .. } = &mut self.mode {
+            let other = std::mem::replace(anchor, cursor);
+            self.move_to(other);
+        }
+    }
+
+    /// Where the selection starts and ends (exclusive), and whether it is of whole lines.
+    fn selection(&self) -> Option<(Position, Position, bool)> {
+        let InputMode::Visual {
+            anchor,
+            whole_lines,
+        } = self.mode
+        else {
+            return None;
+        };
+        let cursor = self.position();
+        let (start, end) = (cursor.min(anchor), cursor.max(anchor));
+        let end_len = self.document.line_char_len(end.0);
+        Some(if whole_lines {
+            ((start.0, 0), (end.0, end_len), true)
+        } else {
+            (start, (end.0, (end.1 + 1).min(end_len)), false)
+        })
+    }
+
+    /// The selected columns of a line; empty for an empty line inside the selection.
+    pub fn selected_columns(&self, line: usize) -> Option<Range<usize>> {
+        let (start, end, _) = self.selection()?;
+        (start.0..=end.0).contains(&line).then(|| {
+            let from = if line == start.0 { start.1 } else { 0 };
+            let to = if line == end.0 {
+                end.1
+            } else {
+                self.document.line_char_len(line)
+            };
+            from..to
+        })
+    }
+
+    pub fn operate_on_selection(&mut self, operator: Operator) {
+        if let Some((start, end, whole_lines)) = self.selection() {
+            self.mode = InputMode::Normal;
+            if whole_lines {
+                self.operate_on_lines(operator, start, end.0);
+            } else {
+                self.operate_on_text(operator, start, end);
+            }
+        }
+    }
+
+    /// Replace the selection with the register, which then holds the replaced text.
+    pub fn put_over_selection(&mut self) {
+        let Some((start, end, over_lines)) = self.selection() else {
+            return;
+        };
+        self.mode = InputMode::Normal;
+        if self.register.lines.is_empty() {
+            return self.set_status("Nothing to paste");
+        }
+        let replaced = Register {
+            lines: self.document.text(start, end),
+            whole_lines: over_lines,
+        };
+        let Register { lines, whole_lines } = std::mem::take(&mut self.register);
+        if over_lines {
+            self.document.replace_lines(start.0..end.0 + 1, &lines);
+            self.move_to(start);
+        } else if whole_lines {
+            // Whole lines split the line they are put into.
+            let empty = [String::new()];
+            let split = [&empty[..], &lines[..], &empty[..]].concat();
+            self.document.replace_text(start, end, &split);
+            self.move_to((start.0 + 1, 0));
+        } else {
+            self.document.replace_text(start, end, &lines);
+            self.move_to(end_of_put(start, &lines));
+        }
+        self.register = if start < end || over_lines {
+            replaced
+        } else {
+            Register { lines, whole_lines }
+        };
+    }
+
     /// Put the register before or after the cursor; whole lines go above or below its line.
     pub fn put(&mut self, before: bool) {
         let (line, column) = self.position();
@@ -118,11 +226,7 @@ impl App {
             let after = (column + 1).min(self.document.line_char_len(line));
             let at = (line, if before { column } else { after });
             self.document.replace_text(at, at, lines);
-            match lines.as_slice() {
-                // On the last character, so that another `p` continues after it.
-                [text] => (line, at.1 + text.chars().count() - 1),
-                _ => at,
-            }
+            end_of_put(at, lines)
         };
         self.move_to(cursor);
     }
@@ -136,5 +240,14 @@ impl App {
         self.view.cursor_x = column;
         self.view
             .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
+    }
+}
+
+/// The cursor after putting text at `start`: on its last character, so that another `p`
+/// continues after it, or at its start when it has several lines.
+fn end_of_put(start: Position, text: &[String]) -> Position {
+    match text {
+        [text] => (start.0, start.1 + text.chars().count().saturating_sub(1)),
+        _ => start,
     }
 }

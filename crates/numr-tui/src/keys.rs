@@ -285,22 +285,6 @@ fn handle_vim_mode(
     terminal_height: u16,
     rate_fetcher: &RateFetcher,
 ) -> ControlFlow {
-    match app.mode {
-        InputMode::Normal => handle_vim_normal_mode(key, app, terminal_height, rate_fetcher),
-        InputMode::Insert => {
-            handle_vim_insert_mode(key, app, rate_fetcher);
-            ControlFlow::Continue
-        }
-    }
-}
-
-/// Handle Vim Normal mode keys
-fn handle_vim_normal_mode(
-    key: KeyEvent,
-    app: &mut App,
-    terminal_height: u16,
-    rate_fetcher: &RateFetcher,
-) -> ControlFlow {
     // The second key of a command; any other key cancels it.
     match std::mem::take(&mut app.pending) {
         PendingCommand::None => {}
@@ -322,6 +306,26 @@ fn handle_vim_normal_mode(
         }
     }
 
+    match app.mode {
+        InputMode::Normal => handle_vim_normal_mode(key, app, terminal_height, rate_fetcher),
+        InputMode::Insert => {
+            handle_vim_insert_mode(key, app, rate_fetcher);
+            ControlFlow::Continue
+        }
+        InputMode::Visual { .. } => {
+            handle_vim_visual_mode(key, app, terminal_height, rate_fetcher);
+            ControlFlow::Continue
+        }
+    }
+}
+
+/// Handle Vim Normal mode keys
+fn handle_vim_normal_mode(
+    key: KeyEvent,
+    app: &mut App,
+    terminal_height: u16,
+    rate_fetcher: &RateFetcher,
+) -> ControlFlow {
     if handle_help(key.code, app, terminal_height) {
         return ControlFlow::Continue;
     }
@@ -331,7 +335,7 @@ fn handle_vim_normal_mode(
         app.redo();
         return ControlFlow::Continue;
     }
-    if handle_shared_key(key, app, rate_fetcher) {
+    if handle_shared_key(key, app, rate_fetcher) || handle_vim_motion(key, app) {
         return ControlFlow::Continue;
     }
 
@@ -366,19 +370,6 @@ fn handle_vim_normal_mode(
         }
         KeyCode::Char('C') => app.operate(Operator::Change, App::move_to_line_end, Span::InLine),
         KeyCode::Char('s') => app.operate(Operator::Change, App::move_right, Span::Text),
-        // Movement
-        KeyCode::Char(' ') => app.move_right(),
-        KeyCode::Char('h') => app.move_left(),
-        KeyCode::Char('j') => app.move_down(),
-        KeyCode::Char('k') => app.move_up(),
-        KeyCode::Char('l') => app.move_right(),
-        KeyCode::Char('w') => app.move_word_forward(),
-        KeyCode::Char('b') => app.move_word_backward(),
-        KeyCode::Char('e') => app.move_word_end(),
-        KeyCode::Char('G') => app.move_to_last_line(),
-        KeyCode::Char('g') => app.pending = PendingCommand::Go,
-        KeyCode::Char('0') | KeyCode::Char('^') => app.move_to_line_start(),
-        KeyCode::Char('$') => app.move_to_line_end(),
         // Editing
         KeyCode::Char('x') => app.operate(Operator::Delete, App::move_right, Span::Text),
         KeyCode::Char('X') => app.operate(Operator::Delete, App::move_left, Span::Text),
@@ -389,6 +380,8 @@ fn handle_vim_normal_mode(
         KeyCode::Char('Y') => app.operate(Operator::Yank, |_| {}, Span::Lines),
         KeyCode::Char('p') => app.put(false),
         KeyCode::Char('P') => app.put(true),
+        KeyCode::Char('v') => app.toggle_visual(false),
+        KeyCode::Char('V') => app.toggle_visual(true),
         KeyCode::Char('J') => app.join_with_next_line(),
         KeyCode::Char('u') => app.undo(),
         KeyCode::Char('R') => rate_fetcher.request(app),
@@ -401,6 +394,61 @@ fn handle_vim_normal_mode(
     }
 
     ControlFlow::Continue
+}
+
+/// Handle Vim Visual mode keys: motions extend the selection, a command ends it.
+fn handle_vim_visual_mode(
+    key: KeyEvent,
+    app: &mut App,
+    terminal_height: u16,
+    rate_fetcher: &RateFetcher,
+) {
+    // Another text may replace this one, and the selection would point into nothing.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('n' | 'o'))
+    {
+        app.mode = InputMode::Normal;
+    }
+    if handle_help(key.code, app, terminal_height)
+        || handle_shared_key(key, app, rate_fetcher)
+        || handle_vim_motion(key, app)
+        || !accepts_text_input(key.modifiers)
+    {
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => app.mode = InputMode::Normal,
+        KeyCode::Char('v') => app.toggle_visual(false),
+        KeyCode::Char('V') => app.toggle_visual(true),
+        KeyCode::Char('o') => app.swap_selection_ends(),
+        KeyCode::Char('d' | 'x') | KeyCode::Delete => app.operate_on_selection(Operator::Delete),
+        KeyCode::Char('c' | 's') => app.operate_on_selection(Operator::Change),
+        KeyCode::Char('y') => app.operate_on_selection(Operator::Yank),
+        KeyCode::Char('p' | 'P') => app.put_over_selection(),
+        _ => {}
+    }
+}
+
+/// Keys that move the cursor in Normal and Visual mode. Returns true for one of them.
+fn handle_vim_motion(key: KeyEvent, app: &mut App) -> bool {
+    if !accepts_text_input(key.modifiers) {
+        return false;
+    }
+    match key.code {
+        KeyCode::Char(' ') => app.move_right(),
+        KeyCode::Char('h') => app.move_left(),
+        KeyCode::Char('j') => app.move_down(),
+        KeyCode::Char('k') => app.move_up(),
+        KeyCode::Char('l') => app.move_right(),
+        KeyCode::Char('w') => app.move_word_forward(),
+        KeyCode::Char('b') => app.move_word_backward(),
+        KeyCode::Char('e') => app.move_word_end(),
+        KeyCode::Char('G') => app.move_to_last_line(),
+        KeyCode::Char('g') => app.pending = PendingCommand::Go,
+        KeyCode::Char('0') | KeyCode::Char('^') => app.move_to_line_start(),
+        KeyCode::Char('$') => app.move_to_line_end(),
+        _ => return false,
+    }
+    true
 }
 
 /// The key after `d`, `c` or `y`: a motion, or the same letter for the whole line.
@@ -772,6 +820,69 @@ mod tests {
             }
             assert_eq!(app.lines().join("\n"), text, "{keys:?}");
         }
+    }
+
+    /// The same as above for commands on a selection.
+    #[test]
+    fn vim_visual_commands_work_on_the_selection() {
+        let text = "a b\nцена  = 5 🧮\n\nx y";
+        for (keys, expected, cursor) in [
+            ("ved", "a b\n  = 5 🧮\n\nx y", (0, 1)),
+            ("v$x", "a b\n\n\nx y", (0, 1)),
+            ("wvbd", "a b\n 5 🧮\n\nx y", (0, 1)),
+            ("lvGd", "a b\nц y", (1, 1)),
+            ("lvggd", "на  = 5 🧮\n\nx y", (0, 0)),
+            ("vec1\u{1b}", "a b\n1  = 5 🧮\n\nx y", (1, 1)),
+            ("Vd", "a b\n\nx y", (0, 1)),
+            ("Vjs1\u{1b}", "a b\n1\nx y", (1, 1)),
+            ("vVkd", "\nx y", (0, 0)),
+            ("ggVGd", "", (0, 0)),
+            // `o` continues from the other end
+            ("lvlohd", "a b\nа  = 5 🧮\n\nx y", (0, 1)),
+            // Yank, then put over another selection; the replaced text can be put next
+            ("veyggvpp", "ценаa b\nцена  = 5 🧮\n\nx y", (4, 0)),
+            ("veyGVp", "a b\nцена  = 5 🧮\n\nцена", (0, 3)),
+            ("yyGVp", "a b\nцена  = 5 🧮\n\nцена  = 5 🧮", (0, 3)),
+            ("yygglvp", "a\nцена  = 5 🧮\nb\nцена  = 5 🧮\n\nx y", (0, 1)),
+            // An empty line has nothing to replace: the register stays
+            ("veyjvpp", "a b\nцена  = 5 🧮\nценацена\nx y", (7, 2)),
+        ] {
+            let mut app = App::default();
+            app.set_lines_for_test(text.split('\n').map(String::from).collect());
+            press(&mut app, "j");
+            press(&mut app, keys);
+            assert_eq!(app.lines().join("\n"), expected, "{keys:?}");
+            assert_eq!((app.cursor_x(), app.cursor_y()), cursor, "{keys:?}");
+            assert_eq!(app.mode, InputMode::Normal, "{keys:?}");
+            while app.is_dirty() {
+                press(&mut app, "u");
+            }
+            assert_eq!(app.lines().join("\n"), text, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn vim_visual_mode_ends_without_a_command() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1 + 2".into(), "3".into()]);
+        for keys in [
+            "v\u{1b}",
+            "vv",
+            "VV",
+            "vVv\u{1b}",
+            "vq\u{1b}",
+            "vp",
+            "^v",
+            "v^o^o",
+        ] {
+            press(&mut app, keys);
+            app.close_picker();
+            assert_eq!(app.mode, InputMode::Normal, "{keys:?}");
+            assert_eq!(app.lines(), ["1 + 2", "3"], "{keys:?}");
+        }
+        press(&mut app, "GV^n");
+        assert_eq!(app.mode, InputMode::Normal);
+        assert_eq!(app.selected_columns(0), None);
     }
 
     #[test]

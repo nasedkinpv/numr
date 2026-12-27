@@ -114,6 +114,41 @@ pub(crate) fn marked_line(input: &str, variables: &Names, markers: &LineMarkers)
     Line::from(tokenize_and_style_with_markers(input, variables, markers))
 }
 
+/// Give the characters `columns` of a highlighted line the selection background. An empty
+/// line gets one cell, so that it is seen to be selected.
+pub(crate) fn select_columns(line: &mut Line<'static>, columns: &Range<usize>) {
+    if line.width() == 0 {
+        line.push_span(Span::styled(" ", Style::new().bg(palette::SELECTION_BG)));
+        return;
+    }
+    let mut column = 0;
+    let mut spans = Vec::with_capacity(line.spans.len() + 2);
+    for span in std::mem::take(&mut line.spans) {
+        // The wrap boundary before a comment is not a character of the line.
+        if span.content == "\u{200b}" {
+            spans.push(span);
+            continue;
+        }
+        // Whole graphemes: a cut inside one would change how it is drawn.
+        for grapheme in span.content.graphemes(true) {
+            let start = column;
+            column += grapheme.chars().count();
+            let style = if columns.start < column && start < columns.end {
+                span.style.bg(palette::SELECTION_BG)
+            } else {
+                span.style
+            };
+            match spans.last_mut() {
+                Some(Span { content, style: s }) if *s == style => {
+                    content.to_mut().push_str(grapheme);
+                }
+                _ => spans.push(Span::styled(grapheme.to_owned(), style)),
+            }
+        }
+    }
+    line.spans = spans;
+}
+
 pub(crate) fn token_color(token_type: TokenType) -> Color {
     match token_type {
         TokenType::Number => palette::NUMBER,

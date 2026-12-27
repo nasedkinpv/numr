@@ -12,7 +12,7 @@ use ratatui::{
 
 use crate::app::{App, InputMode, KeybindingMode};
 use crate::line_layout::{
-    highlight_line, marked_line, take_marker_cells, wrapped_result_row, LineMarkers,
+    highlight_line, marked_line, select_columns, take_marker_cells, wrapped_result_row, LineMarkers,
 };
 use crate::popups::{draw_help_popup, draw_picker_popup, draw_quit_popup};
 use crate::theme as palette;
@@ -175,8 +175,11 @@ fn draw_wrapped_content(frame: &mut Frame, area: Rect, app: &App) {
         let result_text = app.result_text(line_idx);
         let result_row =
             result_text.and_then(|_| wrapped_result_row(line, variables, input_width as usize));
-        let input_para =
-            Paragraph::new(marked_line(line, variables, &markers)).wrap(Wrap { trim: false });
+        let mut input_line = marked_line(line, variables, &markers);
+        if let Some(columns) = app.selected_columns(line_idx) {
+            select_columns(&mut input_line, &columns);
+        }
+        let input_para = Paragraph::new(input_line).wrap(Wrap { trim: false });
         let line_height = if line.is_empty() || input_width == 0 {
             1
         } else {
@@ -313,7 +316,14 @@ fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
     let end = (start + area.height as usize).min(app.lines().len());
     let lines: Vec<Line> = app.lines()[start..end]
         .iter()
-        .map(|line| highlight_line(line, variables))
+        .zip(start..)
+        .map(|(line, line_idx)| {
+            let mut line = highlight_line(line, variables);
+            if let Some(columns) = app.selected_columns(line_idx) {
+                select_columns(&mut line, &columns);
+            }
+            line
+        })
         .collect();
 
     let paragraph = Paragraph::new(lines).scroll((0, app.viewport_x() as u16));
@@ -347,10 +357,12 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// A separator comment drawn as its title and a rule across the text and results.
-/// The line under the cursor keeps its source, so it can be edited.
+/// The line under the cursor and selected lines keep their source.
 fn separator_line(app: &App, line_idx: usize, area: Rect) -> Option<Line<'static>> {
-    let title =
-        separator_title(app.lines().get(line_idx)?).filter(|_| line_idx != app.cursor_y())?;
+    if line_idx == app.cursor_y() || app.selected_columns(line_idx).is_some() {
+        return None;
+    }
+    let title = separator_title(app.lines().get(line_idx)?)?;
     let title = Line::from(if title.is_empty() {
         String::new()
     } else {
@@ -506,7 +518,7 @@ fn build_hints_parts(app: &App) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
                     right.push("?".fg(palette::ACCENT));
                     right.push(" help ".dim());
                 }
-                InputMode::Insert => {
+                InputMode::Insert | InputMode::Visual { .. } => {
                     right.push("esc".fg(palette::ACCENT));
                     right.push(" normal ".dim());
                 }
@@ -587,6 +599,10 @@ fn build_mode_indicator(app: &App) -> Span<'static> {
             KeybindingMode::Vim => match app.mode {
                 InputMode::Normal => " NORMAL ".fg(Color::Black).bg(palette::ACCENT).bold(),
                 InputMode::Insert => " INSERT ".fg(Color::Black).bg(palette::VARIABLE).bold(),
+                InputMode::Visual { whole_lines, .. } => {
+                    let name = if whole_lines { " V-LINE " } else { " VISUAL " };
+                    name.fg(Color::Black).bg(palette::OPERATOR).bold()
+                }
             },
         }
     }
@@ -768,6 +784,48 @@ mod tests {
             terminal.draw(|frame| draw(frame, &app)).unwrap();
 
             assert_eq!(terminal.backend().buffer().area, Rect::new(0, 0, 12, 4));
+        }
+    }
+
+    #[test]
+    fn the_selection_is_drawn_over_the_text_in_both_layout_modes() {
+        for wrap_mode in [false, true] {
+            let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+            let mut app = App::default();
+            app.config.preferences.wrap_mode = wrap_mode;
+            app.set_lines_for_test(
+                ["цена = 5#🧮z", "", "# --- Home", "1 + 2"]
+                    .map(String::from)
+                    .to_vec(),
+            );
+            let (width, height) = viewport_dimensions(&app, Rect::new(0, 0, 40, 8));
+            app.set_viewport_size(width, height);
+            let mut selected = |app: &App| -> Vec<String> {
+                terminal.draw(|frame| draw(frame, app)).unwrap();
+                let buffer = terminal.backend().buffer();
+                (0..4)
+                    .map(|y| {
+                        (0..40)
+                            .filter_map(|x| buffer.cell((x, y)))
+                            .filter(|cell| cell.bg == palette::SELECTION_BG)
+                            .map(ratatui::buffer::Cell::symbol)
+                            .collect()
+                    })
+                    .collect()
+            };
+
+            assert_eq!(selected(&app), ["", "", "", ""]);
+            app.move_right();
+            app.toggle_visual(false);
+            assert_eq!(selected(&app), ["е", "", "", ""]);
+            for _ in 0..8 {
+                app.move_right();
+            }
+            assert_eq!(selected(&app)[0].trim_end(), "ена = 5#🧮");
+            app.move_to_last_line();
+            assert_eq!(selected(&app), ["ена = 5#🧮z", " ", "# --- Home", "1"]);
+            app.toggle_visual(true);
+            assert_eq!(selected(&app), ["цена = 5#🧮z", " ", "# --- Home", "1 + 2"]);
         }
     }
 

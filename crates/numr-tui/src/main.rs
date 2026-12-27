@@ -251,7 +251,7 @@ fn run_app(
 fn update_cursor_style(stdout: &mut io::Stdout, app: &App) -> io::Result<()> {
     match (app.config.preferences.keybinding_mode, app.mode) {
         (KeybindingMode::Standard, _) => execute!(stdout, SetCursorStyle::BlinkingBar)?,
-        (KeybindingMode::Vim, InputMode::Normal) => {
+        (KeybindingMode::Vim, InputMode::Normal | InputMode::Visual { .. }) => {
             execute!(stdout, SetCursorStyle::DefaultUserShape)?
         }
         (KeybindingMode::Vim, InputMode::Insert) => execute!(stdout, SetCursorStyle::BlinkingBar)?,

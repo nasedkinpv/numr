@@ -41,6 +41,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_millis(3000);
 pub enum InputMode {
     Normal,
     Insert,
+    /// Selecting text between `anchor` (line and column) and the cursor
+    Visual {
+        anchor: (usize, usize),
+        whole_lines: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -37,6 +37,7 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `dd` / `cc` / `yy` | The same for the whole line |
 | `D` / `C` / `Y` | Delete / change to the line end, copy the line |
 | `x` / `X` / `s` | Delete the character under / before the cursor, replace it |
+| `v` / `V` | Select text / whole lines: any move extends the selection, then `d`, `c`, `y` or `p`; `o` goes to its other end, `Esc` cancels |
 | `p` / `P` | Paste after/before the cursor |
 | `J` | Join lines |
 | `u` / `Ctrl+r` | Undo / redo |

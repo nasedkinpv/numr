@@ -360,6 +360,7 @@ fn vim_help_rows() -> Vec<Row<'static>> {
         Row::new(vec!["d / c / y + motion", "Delete/change/copy"]),
         Row::new(vec!["dd / cc / yy, Y", "The same for the line"]),
         Row::new(vec!["p / P", "Paste after/before"]),
+        Row::new(vec!["v / V", "Select text/lines"]),
         Row::new(vec!["D", "Delete to end of line"]),
         Row::new(vec!["J", "Join lines"]),
         Row::new(vec!["u / Ctrl+r", "Undo / redo"]),
