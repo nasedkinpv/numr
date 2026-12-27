@@ -3,6 +3,7 @@
 mod document;
 mod history;
 mod operations;
+mod operators;
 mod popup;
 mod view;
 
@@ -17,6 +18,8 @@ use std::time::{Duration, Instant};
 use document::{is_new_file, Document};
 pub use history::EditGroup;
 pub use operations::{DocumentError, UnsavedChanges};
+use operators::Register;
+pub use operators::{Operator, Span};
 use view::ViewState;
 
 // ========================================
@@ -48,13 +51,17 @@ pub enum FetchStatus {
     Error(String),
 }
 
-/// Pending command for multi-key sequences (like dd, gg)
+/// Pending command for multi-key sequences (like dw, dd, gg)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PendingCommand {
     #[default]
     None,
-    Delete, // Waiting for second 'd' to complete 'dd'
-    Go,     // Waiting for second 'g' to complete 'gg'
+    /// `g`, waiting for the second one
+    Go,
+    /// `d`, `c` or `y`, waiting for a motion
+    Operator(Operator),
+    /// An operator and `g`
+    OperatorGo(Operator),
 }
 
 // Re-export KeybindingMode so main.rs can use it
@@ -65,6 +72,7 @@ pub struct App {
     view: ViewState,
     pub mode: InputMode,
     pub pending: PendingCommand,
+    register: Register,
     /// Column and line of the cursor before the edit that is being made
     edit_start: (usize, usize),
     pub fetch_status: FetchStatus,
@@ -412,11 +420,10 @@ impl App {
 
     /// Delete the text between a column of the current line and the cursor.
     fn delete_back_to(&mut self, column: usize) {
+        let line = self.view.cursor_y;
         self.document
-            .delete_range(self.view.cursor_y, column..self.view.cursor_x);
-        self.view.cursor_x = column;
-        self.view
-            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
+            .replace_text((line, column), (line, self.view.cursor_x), &[]);
+        self.move_to((line, column));
     }
 
     /// Whether a Vim Insert session is running; it is undone as a whole.
@@ -460,10 +467,7 @@ impl App {
     }
 
     fn move_after_undo(&mut self, (x, y): (usize, usize)) {
-        self.view.cursor_x = x;
-        self.view.cursor_y = y;
-        self.view
-            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
+        self.move_to((y, x));
     }
 
     /// Clear the whole document (Ctrl+n)
@@ -472,14 +476,6 @@ impl App {
         self.view
             .move_to_first_line(&self.document, self.config.preferences.wrap_mode);
         self.set_status("Document cleared; undo or quit without saving to restore it");
-    }
-
-    /// Delete the current line
-    pub fn delete_line(&mut self) {
-        self.view.cursor_y = self.document.delete_line(self.view.cursor_y);
-        self.view.cursor_x = 0;
-        self.view
-            .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
     }
 
     /// Insert a new line
@@ -556,15 +552,12 @@ impl App {
             .move_to_last_line(&self.document, self.config.preferences.wrap_mode);
     }
 
-    /// Delete from cursor to end of line (D in vim)
+    /// Delete from the cursor to the end of the line.
     pub fn delete_to_line_end(&mut self) {
-        if self
-            .document
-            .delete_to_line_end(self.view.cursor_y, self.view.cursor_x)
-        {
-            self.view
-                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
-        }
+        let (line, column) = (self.view.cursor_y, self.view.cursor_x);
+        let end = (line, self.document.line_char_len(line));
+        self.document.replace_text((line, column), end, &[]);
+        self.move_to((line, column));
     }
 
     /// Move to next word start (w in vim)
@@ -688,6 +681,7 @@ impl Default for App {
             view: ViewState::default(),
             mode: InputMode::Normal,
             pending: PendingCommand::None,
+            register: Register::default(),
             edit_start: (0, 0),
             fetch_status: FetchStatus::Idle,
             fetch_start: None,

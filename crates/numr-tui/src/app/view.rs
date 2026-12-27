@@ -7,6 +7,7 @@ use numr_editor::Names;
 /// Horizontal scroll margin (keep cursor this many chars from edge)
 const CURSOR_MARGIN: usize = 5;
 
+#[derive(Clone, Copy)]
 pub(super) struct ViewState {
     pub(super) cursor_x: usize,
     pub(super) cursor_y: usize,

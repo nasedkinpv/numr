@@ -1,6 +1,6 @@
 //! Keyboard handling: which key does what in every mode and popup.
 
-use crate::app::{App, EditGroup, InputMode, KeybindingMode, PendingCommand};
+use crate::app::{App, EditGroup, InputMode, KeybindingMode, Operator, PendingCommand, Span};
 use crate::picker::PickerMode;
 use crate::popups;
 use crate::rates::RateFetcher;
@@ -301,23 +301,25 @@ fn handle_vim_normal_mode(
     terminal_height: u16,
     rate_fetcher: &RateFetcher,
 ) -> ControlFlow {
-    // Handle pending commands first
-    match app.pending {
-        PendingCommand::Delete => {
-            if key.code == KeyCode::Char('d') {
-                app.delete_line();
-            }
-            app.pending = PendingCommand::None;
-            return ControlFlow::Continue;
-        }
+    // The second key of a command; any other key cancels it.
+    match std::mem::take(&mut app.pending) {
+        PendingCommand::None => {}
         PendingCommand::Go => {
             if key.code == KeyCode::Char('g') {
                 app.move_to_first_line();
             }
-            app.pending = PendingCommand::None;
             return ControlFlow::Continue;
         }
-        PendingCommand::None => {}
+        PendingCommand::Operator(operator) => {
+            handle_operator_motion(key, app, operator);
+            return ControlFlow::Continue;
+        }
+        PendingCommand::OperatorGo(operator) => {
+            if key.code == KeyCode::Char('g') {
+                app.operate(operator, App::move_to_first_line, Span::Lines);
+            }
+            return ControlFlow::Continue;
+        }
     }
 
     if handle_help(key.code, app, terminal_height) {
@@ -335,6 +337,8 @@ fn handle_vim_normal_mode(
 
     match key.code {
         KeyCode::Char('q') => return quit(app),
+        // Ctrl+d is not `d`: the other letters are commands only on their own.
+        KeyCode::Char(_) if !accepts_text_input(key.modifiers) => {}
         // Enter insert mode
         KeyCode::Char('i') => app.mode = InputMode::Insert,
         KeyCode::Char('a') => {
@@ -360,14 +364,8 @@ fn handle_vim_normal_mode(
             app.move_up();
             app.mode = InputMode::Insert;
         }
-        KeyCode::Char('C') => {
-            app.delete_to_line_end();
-            app.mode = InputMode::Insert;
-        }
-        KeyCode::Char('s') => {
-            app.delete_char_forward();
-            app.mode = InputMode::Insert;
-        }
+        KeyCode::Char('C') => app.operate(Operator::Change, App::move_to_line_end, Span::InLine),
+        KeyCode::Char('s') => app.operate(Operator::Change, App::move_right, Span::Text),
         // Movement
         KeyCode::Char(' ') => app.move_right(),
         KeyCode::Char('h') => app.move_left(),
@@ -382,12 +380,17 @@ fn handle_vim_normal_mode(
         KeyCode::Char('0') | KeyCode::Char('^') => app.move_to_line_start(),
         KeyCode::Char('$') => app.move_to_line_end(),
         // Editing
-        KeyCode::Char('x') => app.delete_char_forward(),
-        KeyCode::Char('X') => app.delete_char(),
-        KeyCode::Char('d') => app.pending = PendingCommand::Delete,
-        KeyCode::Char('D') => app.delete_to_line_end(),
+        KeyCode::Char('x') => app.operate(Operator::Delete, App::move_right, Span::Text),
+        KeyCode::Char('X') => app.operate(Operator::Delete, App::move_left, Span::Text),
+        KeyCode::Char('d') => app.pending = PendingCommand::Operator(Operator::Delete),
+        KeyCode::Char('c') => app.pending = PendingCommand::Operator(Operator::Change),
+        KeyCode::Char('y') => app.pending = PendingCommand::Operator(Operator::Yank),
+        KeyCode::Char('D') => app.operate(Operator::Delete, App::move_to_line_end, Span::InLine),
+        KeyCode::Char('Y') => app.operate(Operator::Yank, |_| {}, Span::Lines),
+        KeyCode::Char('p') => app.put(false),
+        KeyCode::Char('P') => app.put(true),
         KeyCode::Char('J') => app.join_with_next_line(),
-        KeyCode::Char('u') if !ctrl => app.undo(),
+        KeyCode::Char('u') => app.undo(),
         KeyCode::Char('R') => rate_fetcher.request(app),
         // Toggles
         KeyCode::Char('W') => app.toggle_wrap(),
@@ -398,6 +401,37 @@ fn handle_vim_normal_mode(
     }
 
     ControlFlow::Continue
+}
+
+/// The key after `d`, `c` or `y`: a motion, or the same letter for the whole line.
+fn handle_operator_motion(key: KeyEvent, app: &mut App, operator: Operator) {
+    if !accepts_text_input(key.modifiers) {
+        return;
+    }
+    let (motion, span): (fn(&mut App), Span) = match (key.code, operator) {
+        (KeyCode::Char('d'), Operator::Delete)
+        | (KeyCode::Char('c'), Operator::Change)
+        | (KeyCode::Char('y'), Operator::Yank) => (|_| {}, Span::Lines),
+        (KeyCode::Char('g'), _) => {
+            app.pending = PendingCommand::OperatorGo(operator);
+            return;
+        }
+        (KeyCode::Char('G'), _) => (App::move_to_last_line, Span::Lines),
+        // Like in Vim, these do nothing without a line to move to.
+        (KeyCode::Char('j') | KeyCode::Down, _) if app.cursor_y() + 1 < app.lines().len() => {
+            (App::move_down, Span::Lines)
+        }
+        (KeyCode::Char('k') | KeyCode::Up, _) if app.cursor_y() > 0 => (App::move_up, Span::Lines),
+        (KeyCode::Char('h') | KeyCode::Left, _) => (App::move_left, Span::InLine),
+        (KeyCode::Char('l' | ' ') | KeyCode::Right, _) => (App::move_right, Span::InLine),
+        (KeyCode::Char('0' | '^') | KeyCode::Home, _) => (App::move_to_line_start, Span::InLine),
+        (KeyCode::Char('$') | KeyCode::End, _) => (App::move_to_line_end, Span::InLine),
+        (KeyCode::Char('w'), _) => (App::move_word_forward, Span::Word),
+        (KeyCode::Char('b'), _) => (App::move_word_backward, Span::Back),
+        (KeyCode::Char('e'), _) => (App::move_word_end, Span::Inclusive),
+        _ => return,
+    };
+    app.operate(operator, motion, span);
 }
 
 /// Handle Vim Insert mode keys
@@ -561,7 +595,7 @@ mod tests {
             TERMINAL_HEIGHT,
             &rate_fetcher,
         );
-        assert_eq!(app.pending, PendingCommand::Delete);
+        assert_eq!(app.pending, PendingCommand::Operator(Operator::Delete));
         handle_vim_mode(
             key(KeyCode::Char('d')),
             &mut app,
@@ -683,6 +717,90 @@ mod tests {
         assert_eq!(app.lines(), [" = 1", "c = 3"]);
         press(&mut app, "?u?");
         assert_eq!(app.lines(), [" = 1", "c = 3"]);
+    }
+
+    /// Text, keys from the first character of line 2, then the text and cursor (column,
+    /// line) after them. Every case must also be undone by one `u`.
+    #[test]
+    fn vim_operators_take_what_their_motion_covers() {
+        let text = "a b\nцена  = 5 🧮\n\nx y";
+        for (keys, expected, cursor) in [
+            // Words
+            ("dw", "a b\n= 5 🧮\n\nx y", (0, 1)),
+            ("lde", "a b\nц  = 5 🧮\n\nx y", (1, 1)),
+            ("cwz\u{1b}", "a b\nz  = 5 🧮\n\nx y", (1, 1)),
+            ("wwcwz\u{1b}", "a b\nцена  = z 🧮\n\nx y", (9, 1)),
+            ("wwwdw", "a b\nцена  = 5 \n\nx y", (10, 1)),
+            ("wdb", "a b\n= 5 🧮\n\nx y", (0, 1)),
+            ("db", "a \nцена  = 5 🧮\n\nx y", (2, 0)),
+            // Inside the line
+            ("wd0", "a b\n= 5 🧮\n\nx y", (0, 1)),
+            ("wd$", "a b\nцена  \n\nx y", (6, 1)),
+            ("wD", "a b\nцена  \n\nx y", (6, 1)),
+            ("wdh", "a b\nцена = 5 🧮\n\nx y", (5, 1)),
+            ("dl", "a b\nена  = 5 🧮\n\nx y", (0, 1)),
+            // Whole lines
+            ("dj", "a b\nx y", (0, 1)),
+            ("dk", "\nx y", (0, 0)),
+            ("dG", "a b", (0, 0)),
+            ("dgg", "\nx y", (0, 0)),
+            ("jccz\u{1b}", "a b\nцена  = 5 🧮\nz\nx y", (1, 2)),
+            ("cGz\u{1b}", "a b\nz", (1, 1)),
+            // Put
+            ("xp", "a b\nецна  = 5 🧮\n\nx y", (1, 1)),
+            ("ddp", "a b\n\nцена  = 5 🧮\nx y", (0, 2)),
+            ("yyP", "a b\nцена  = 5 🧮\nцена  = 5 🧮\n\nx y", (0, 1)),
+            (
+                "ykGp",
+                "a b\nцена  = 5 🧮\n\nx y\na b\nцена  = 5 🧮",
+                (0, 4),
+            ),
+            ("ywP", "a b\nцена  цена  = 5 🧮\n\nx y", (5, 1)),
+            ("jyyp", "a b\nцена  = 5 🧮\n\n\nx y", (0, 3)),
+            // A break between lines is text, too: `x` at the end of a line joins lines.
+            ("ggA\u{1b}x$P", "a bцена  = 5 🧮\n\n\nx y", (14, 0)),
+        ] {
+            let mut app = App::default();
+            app.set_lines_for_test(text.split('\n').map(String::from).collect());
+            press(&mut app, "j");
+            press(&mut app, keys);
+            assert_eq!(app.lines().join("\n"), expected, "{keys:?}");
+            assert_eq!((app.cursor_x(), app.cursor_y()), cursor, "{keys:?}");
+            assert_eq!(app.mode, InputMode::Normal, "{keys:?}");
+            while app.is_dirty() {
+                press(&mut app, "u");
+            }
+            assert_eq!(app.lines().join("\n"), text, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn vim_yanks_and_cancelled_operators_leave_the_text_alone() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1 + 2".into(), "3".into()]);
+        press(&mut app, "p");
+        assert_eq!(app.status_message.as_deref(), Some("Nothing to paste"));
+        for keys in [
+            "d\u{1b}", "dz", "dgz", "d^d", "^d", "dk", "Gdj", "ggdh", "y$", "yG", "Y", "cd", "yc",
+        ] {
+            press(&mut app, keys);
+            assert_eq!(app.lines(), ["1 + 2", "3"], "{keys:?}");
+            assert_eq!(app.pending, PendingCommand::None, "{keys:?}");
+            assert_eq!(app.mode, InputMode::Normal, "{keys:?}");
+            assert!(!app.is_dirty(), "{keys:?}");
+        }
+        // Deleting every line leaves an empty one.
+        press(&mut app, "ggdGp");
+        assert_eq!(app.lines(), ["", "1 + 2", "3"]);
+    }
+
+    #[test]
+    fn vim_yank_does_not_scroll() {
+        let mut app = App::default();
+        app.set_lines_for_test((0..50).map(|n| n.to_string()).collect());
+        app.set_viewport_size(40, 10);
+        press(&mut app, "yG");
+        assert_eq!((app.viewport_y(), app.cursor_y()), (0, 0));
     }
 
     #[test]

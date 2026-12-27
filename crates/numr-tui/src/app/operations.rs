@@ -151,6 +151,7 @@ impl App {
 mod tests {
     use super::super::temporary_directory;
     use super::*;
+    use crate::app::{Operator, Span};
     use crate::config::Config;
     use std::fs;
 
@@ -201,7 +202,7 @@ mod tests {
         fs::write(&path, "1\n2\n").unwrap();
         let mut app = App::new(Some(path.clone()), config.clone());
         app.move_to_first_line();
-        app.delete_line();
+        app.operate(Operator::Delete, |_| {}, Span::Lines);
         app.move_to_last_line();
         app.insert_char('9');
         app.new_line();

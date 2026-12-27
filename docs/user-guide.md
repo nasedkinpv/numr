@@ -34,8 +34,10 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `Space` | Move right |
 | `PageUp/Down` | Scroll page |
 | `x` / `X` | Delete char forward/backward |
-| `dd` | Delete line |
+| `d` / `c` / `y` + motion | Delete / change / yank (copy) up to where the motion leads: `dw`, `c$`, `yG` |
+| `dd` / `cc` / `yy` or `Y` | Delete / change / yank the line |
 | `D` | Delete to end of line |
+| `p` / `P` | Paste after/before the cursor; whole lines go below/above |
 | `J` | Join lines |
 | `u` / `Ctrl+r` | Undo / redo; a whole Insert session is one step |
 | `W` / `N` / `H` | Toggle wrap/line numbers/header |
@@ -48,6 +50,8 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 | `F12` | Toggle debug |
 | `Shift+Tab` | Switch to Standard mode |
 | `q` | Quit |
+
+Motions for `d`, `c` and `y`: `w` `b` `e` `h` `l` `0` `^` `$` within the text, `j` `k` `gg` `G` for whole lines. Any other key cancels the command. Everything deleted with `d`, `c`, `x`, `X`, `s`, `D` or `C` can be pasted with `p`, also into another document. This is numr's own buffer, not the system clipboard.
 
 #### Insert Mode
 

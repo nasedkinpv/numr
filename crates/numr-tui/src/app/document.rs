@@ -10,6 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Line and column (in characters); positions compare in text order.
+pub(super) type Position = (usize, usize);
+
 /// Get character count of a string (not byte count)
 fn char_count(s: &str) -> usize {
     s.chars().count()
@@ -332,18 +335,6 @@ impl Document {
         }
     }
 
-    pub fn delete_line(&mut self, line: usize) -> usize {
-        if self.lines.len() > 1 && line < self.lines.len() {
-            self.lines.remove(line);
-            self.recalculate();
-            line.min(self.lines.len().saturating_sub(1))
-        } else {
-            self.lines[0].clear();
-            self.recalculate();
-            0
-        }
-    }
-
     pub fn new_line(&mut self, line: usize, char_col: usize) -> Option<(usize, usize)> {
         if line < self.lines.len() {
             let byte_idx = char_to_byte_idx(&self.lines[line], char_col);
@@ -356,25 +347,44 @@ impl Document {
         }
     }
 
-    /// Delete the characters `range` of a line.
-    pub fn delete_range(&mut self, line: usize, range: std::ops::Range<usize>) {
-        if let Some(text) = self.lines.get_mut(line).filter(|_| !range.is_empty()) {
-            let start = char_to_byte_idx(text, range.start);
-            let end = char_to_byte_idx(text, range.end);
-            text.replace_range(start..end, "");
-            self.recalculate();
+    /// The text between two positions, as one string per line it touches.
+    pub fn text(&self, start: Position, end: Position) -> Vec<String> {
+        let mut lines = self.lines[start.0..=end.0].to_vec();
+        if let Some(last) = lines.last_mut() {
+            last.truncate(char_to_byte_idx(last, end.1));
         }
+        let head = char_to_byte_idx(&lines[0], start.1);
+        lines[0].drain(..head);
+        lines
     }
 
-    pub fn delete_to_line_end(&mut self, line: usize, char_col: usize) -> bool {
-        if line < self.lines.len() {
-            let byte_idx = char_to_byte_idx(&self.lines[line], char_col);
-            self.lines[line].truncate(byte_idx);
-            self.recalculate();
-            true
-        } else {
-            false
+    /// Replace the text between two positions, which may be on different lines.
+    pub fn replace_text(&mut self, start: Position, end: Position, text: &[String]) {
+        if start == end && text.is_empty() {
+            return;
         }
+        let head = &self.lines[start.0][..char_to_byte_idx(&self.lines[start.0], start.1)];
+        let tail = &self.lines[end.0][char_to_byte_idx(&self.lines[end.0], end.1)..];
+        let mut lines = text.to_vec();
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines[0].insert_str(0, head);
+        if let Some(last) = lines.last_mut() {
+            last.push_str(tail);
+        }
+        self.replace_lines(start.0..end.0 + 1, &lines);
+    }
+
+    /// Replace whole lines; the document always keeps at least one.
+    pub fn replace_lines(&mut self, range: std::ops::Range<usize>, lines: &[String]) {
+        // Without its last line, an empty line before it is an ordinary one.
+        self.transient_line &= !(lines.is_empty() && range.end == self.lines.len());
+        self.lines.splice(range, lines.iter().cloned());
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.recalculate();
     }
 
     /// Replace the document with one empty line. The file on disk is untouched until the
