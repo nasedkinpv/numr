@@ -211,6 +211,41 @@ mod tests {
         app.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "2\n9\n\n");
 
+        // What happens on the added line and the blank line before it decides what is saved.
+        for (edit, saved) in [
+            (
+                (|app| {
+                    app.insert_char('9');
+                    app.delete_char();
+                }) as fn(&mut App),
+                "1\n\n2\n",
+            ),
+            (
+                |app| {
+                    app.insert_char('9');
+                    app.new_line();
+                    app.delete_char();
+                    app.delete_char();
+                },
+                "1\n\n2\n\n",
+            ),
+            (|app| app.new_line(), "1\n\n2\n\n"),
+            (
+                |app| {
+                    app.delete_char();
+                    app.delete_char();
+                },
+                "1\n\n\n",
+            ),
+            (|app| app.clear_document(), "\n"),
+        ] {
+            fs::write(&path, "1\n\n2\n").unwrap();
+            let mut app = App::new(Some(path.clone()), config.clone());
+            edit(&mut app);
+            app.save().unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        }
+
         // Documents opened later follow the preference too.
         let other = directory.join("other.numr");
         fs::write(&other, "1\n2\n").unwrap();

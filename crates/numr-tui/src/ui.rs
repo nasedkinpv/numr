@@ -12,7 +12,8 @@ use ratatui::{
 
 use crate::app::{App, InputMode, KeybindingMode};
 use crate::line_layout::{
-    highlight_line, marked_line, select_columns, take_marker_cells, wrapped_result_row, LineMarkers,
+    cells_before_cursor, highlight_line, marked_line, select_columns, take_marker_cells,
+    wrapped_result_row, LineMarkers,
 };
 use crate::popups::{draw_help_popup, draw_picker_popup, draw_quit_popup};
 use crate::theme as palette;
@@ -330,7 +331,9 @@ fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(paragraph, area);
 
     // Set terminal cursor position
-    let cursor_screen_x = area.x + (app.cursor_x().saturating_sub(app.viewport_x())) as u16;
+    let line = app.lines().get(app.cursor_y()).map_or("", String::as_str);
+    let cursor_screen_x =
+        area.x + cells_before_cursor(line, app.cursor_x(), app.viewport_x()) as u16;
     let cursor_screen_y = area.y + (app.cursor_y().saturating_sub(app.viewport_y())) as u16;
 
     if cursor_screen_x < area.x + area.width && cursor_screen_y < area.y + area.height {
@@ -784,6 +787,30 @@ mod tests {
             terminal.draw(|frame| draw(frame, &app)).unwrap();
 
             assert_eq!(terminal.backend().buffer().area, Rect::new(0, 0, 12, 4));
+        }
+    }
+
+    /// The cursor cell shows the character under the cursor, also after wide characters
+    /// and when the line is scrolled.
+    #[test]
+    fn the_cursor_is_drawn_on_its_character() {
+        for wrap_mode in [false, true] {
+            let line = "漢字é🧮 = 漢字漢字漢字漢字漢字漢字 + 1234567890 + 漢字漢字漢字漢字 + 5";
+            let mut terminal = Terminal::new(TestBackend::new(34, 8)).unwrap();
+            let mut app = App::default();
+            app.config.preferences.wrap_mode = wrap_mode;
+            app.set_lines_for_test(vec![line.into()]);
+            let (width, height) = viewport_dimensions(&app, Rect::new(0, 0, 34, 8));
+            app.set_viewport_size(width, height);
+            for c in line.chars().map(String::from) {
+                terminal.draw(|frame| draw(frame, &app)).unwrap();
+                let cursor = terminal.get_cursor_position().unwrap();
+                let cell = terminal.backend().buffer().cell(cursor).unwrap();
+                if c != " " {
+                    assert_eq!(cell.symbol(), c, "wrap={wrap_mode} x={}", app.cursor_x());
+                }
+                app.move_right();
+            }
         }
     }
 

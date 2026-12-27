@@ -96,7 +96,11 @@ pub(crate) fn measure_wrapped_cursor(
         wrap_width(width),
         u16::try_from(height).unwrap_or(u16::MAX),
     );
-    let mut buffer = Buffer::empty(area);
+    // Ratatui may draw a wide character that does not fit past the right edge.
+    let mut buffer = Buffer::empty(Rect {
+        width: area.width.saturating_add(2),
+        ..area
+    });
     paragraph.render(area, &mut buffer);
 
     take_marker_cells(&mut buffer, area, &markers, height, 0)
@@ -104,6 +108,24 @@ pub(crate) fn measure_wrapped_cursor(
         .map_or((0, 0), |position| {
             (position.y as usize, position.x as usize)
         })
+}
+
+/// Cells that the text before the cursor takes on screen when the line is scrolled by
+/// `scroll` cells. Like Ratatui, counts a wide character cut by the left edge in full.
+pub(crate) fn cells_before_cursor(input: &str, cursor_x: usize, scroll: usize) -> usize {
+    let cursor_byte = char_to_byte_idx(input, cursor_x);
+    let mut end = 0;
+    input
+        .grapheme_indices(true)
+        .take_while(|(start, grapheme)| start + grapheme.len() <= cursor_byte)
+        // Ratatui does not draw control characters, such as tabs.
+        .filter(|(_, grapheme)| !grapheme.contains(char::is_control))
+        .map(|(_, grapheme)| usize::from(grapheme.cell_width()))
+        .filter(|width| {
+            end += width;
+            end > scroll
+        })
+        .sum()
 }
 
 pub(crate) fn highlight_line(input: &str, variables: &Names) -> Line<'static> {
@@ -373,6 +395,16 @@ fn cursor_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wide_character_across_the_wrap_column_can_be_measured() {
+        for length in 1..45 {
+            let line = format!("h#{}漢p", "a".repeat(length));
+            for cursor in 0..line.chars().count() {
+                measure_wrapped_cursor(&line, &Names::default(), cursor, 40);
+            }
+        }
+    }
 
     #[test]
     fn result_row_ignores_comments_and_trailing_whitespace() {

@@ -33,8 +33,8 @@ pub(super) struct Document {
     pub(super) persist_rates: bool,
     /// Add an empty editing line after the content when loading (`open_at_end`)
     pub(super) trailing_empty_line: bool,
-    /// Whether the last line is that added line, still untouched. It is not
-    /// part of the saved document.
+    /// Whether the last line is that added line. While it is empty, it is not part of
+    /// the saved document.
     transient_line: bool,
     /// What the last load or save left in the file
     saved_contents: String,
@@ -175,9 +175,10 @@ impl Document {
         result
     }
 
-    /// The file contents a save writes: everything but the transient line.
+    /// The file contents a save writes: everything but an empty transient line.
     pub fn contents(&self) -> String {
-        let end = self.lines.len() - usize::from(self.transient_line);
+        let unused = self.transient_line && self.lines.last().is_some_and(String::is_empty);
+        let end = self.lines.len() - usize::from(unused);
         let mut contents = self.lines[..end].join("\n");
         contents.push('\n');
         contents
@@ -256,9 +257,6 @@ impl Document {
 
     /// Re-evaluate all lines after a user edit and note whether the file differs now.
     pub fn recalculate(&mut self) {
-        // Typing on the added line, or deleting it, ends its special treatment.
-        self.transient_line &=
-            self.lines.len() > 1 && self.lines.last().is_some_and(String::is_empty);
         self.dirty = self.contents() != self.saved_contents;
         self.recompute_results();
     }
@@ -286,6 +284,7 @@ impl Document {
             self.recalculate();
             Some((line, char_col - 1))
         } else if char_col == 0 && line > 0 && line < self.lines.len() {
+            self.transient_line &= line + 1 < self.lines.len();
             let current_line = self.lines.remove(line);
             let previous_col = char_count(&self.lines[line - 1]);
             self.lines[line - 1].push_str(&current_line);
@@ -308,6 +307,7 @@ impl Document {
             self.recalculate();
             true
         } else if char_col == line_char_len && line < self.lines.len() - 1 {
+            self.transient_line &= line + 2 < self.lines.len();
             let next_line = self.lines.remove(line + 1);
             self.lines[line].push_str(&next_line);
             self.recalculate();
@@ -319,6 +319,8 @@ impl Document {
 
     pub fn new_line(&mut self, line: usize, char_col: usize) -> Option<(usize, usize)> {
         if line < self.lines.len() {
+            // Splitting the added line in use makes the new last line an ordinary one.
+            self.transient_line &= line + 1 < self.lines.len() || self.lines[line].is_empty();
             let byte_idx = char_to_byte_idx(&self.lines[line], char_col);
             let remainder = self.lines[line].split_off(byte_idx);
             self.lines.insert(line + 1, remainder);
@@ -360,8 +362,9 @@ impl Document {
 
     /// Replace whole lines; the document always keeps at least one.
     pub fn replace_lines(&mut self, range: std::ops::Range<usize>, lines: &[String]) {
-        // Without its last line, an empty line before it is an ordinary one.
-        self.transient_line &= !(lines.is_empty() && range.end == self.lines.len());
+        // The added line stays one only when it is edited on its own.
+        self.transient_line &=
+            range.end < self.lines.len() || (range.len() == 1 && lines.len() == 1);
         self.lines.splice(range, lines.iter().cloned());
         if self.lines.is_empty() {
             self.lines.push(String::new());
@@ -373,6 +376,7 @@ impl Document {
     /// next save, so quitting without saving still recovers the old contents.
     pub fn clear(&mut self) {
         self.lines = vec![String::new()];
+        self.transient_line = false;
         self.recalculate();
     }
 

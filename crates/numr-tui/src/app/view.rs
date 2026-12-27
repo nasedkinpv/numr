@@ -1,7 +1,7 @@
 //! Cursor and viewport: movement and scrolling over a document.
 
 use super::document::Document;
-use crate::line_layout::{measure_wrapped_cursor, wrapped_height};
+use crate::line_layout::{cells_before_cursor, measure_wrapped_cursor, wrapped_height};
 use numr_editor::Names;
 
 /// Horizontal scroll margin (keep cursor this many chars from edge)
@@ -11,6 +11,7 @@ const CURSOR_MARGIN: usize = 5;
 pub(super) struct ViewState {
     pub(super) cursor_x: usize,
     pub(super) cursor_y: usize,
+    /// Cells scrolled to the right
     viewport_x: usize,
     viewport_y: usize,
     viewport_width: usize,
@@ -92,14 +93,14 @@ impl ViewState {
                     .saturating_sub(self.viewport_height.saturating_sub(1));
             }
 
+            let line = doc.line(self.cursor_y).unwrap_or("");
+            let cursor_cell = cells_before_cursor(line, self.cursor_x, 0);
             let margin = CURSOR_MARGIN.min(self.viewport_width / 4);
-            if self.cursor_x < self.viewport_x + margin {
-                self.viewport_x = self.cursor_x.saturating_sub(margin);
-            } else if self.cursor_x >= self.viewport_x + self.viewport_width.saturating_sub(margin)
-            {
-                self.viewport_x = self
-                    .cursor_x
-                    .saturating_sub(self.viewport_width.saturating_sub(margin + 1));
+            if cursor_cell < self.viewport_x + margin {
+                self.viewport_x = cursor_cell.saturating_sub(margin);
+            } else if cursor_cell >= self.viewport_x + self.viewport_width.saturating_sub(margin) {
+                self.viewport_x =
+                    cursor_cell.saturating_sub(self.viewport_width.saturating_sub(margin + 1));
             }
         }
     }
