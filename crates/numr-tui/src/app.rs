@@ -380,33 +380,52 @@ impl App {
 
     /// Insert a character at cursor position
     pub fn insert_char(&mut self, c: char) {
-        let line = self.view.cursor_y;
-        let char_col = self.view.cursor_x;
-        if self.document.insert_char(line, char_col, c) {
-            self.view.cursor_x += 1;
-            self.view
-                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
-        }
+        self.type_over(self.position(), self.position(), &[c.to_string()]);
+    }
+
+    /// Insert a line break at the cursor.
+    pub fn new_line(&mut self) {
+        self.type_over(
+            self.position(),
+            self.position(),
+            &[String::new(), String::new()],
+        );
+    }
+
+    /// Replace the text between two positions and put the cursor after the new one.
+    fn type_over(&mut self, start: Position, end: Position, text: &[String]) {
+        self.document.replace_text(start, end, text);
+        let last_len = text.last().map_or(0, |line| line.chars().count());
+        self.move_to(match text.len() {
+            0 | 1 => (start.0, start.1 + last_len),
+            lines => (start.0 + lines - 1, last_len),
+        });
+    }
+
+    /// Delete the text between the cursor and where `motion` leads.
+    fn erase(&mut self, motion: fn(&mut App)) {
+        let cursor = self.position();
+        let target = self.target_of(motion);
+        self.type_over(cursor.min(target), cursor.max(target), &[]);
+    }
+
+    /// Where a motion leads; the cursor and the view stay.
+    fn target_of(&mut self, motion: fn(&mut App)) -> Position {
+        let view = self.view;
+        motion(self);
+        let target = self.position();
+        self.view = view;
+        target
     }
 
     /// Delete character before cursor
     pub fn delete_char(&mut self) {
-        let line = self.view.cursor_y;
-        let char_col = self.view.cursor_x;
-        if let Some(cursor) = self.document.delete_char_before(line, char_col) {
-            self.move_to(cursor);
-        }
+        self.erase(Self::move_left);
     }
 
     /// Delete character after cursor
     pub fn delete_char_forward(&mut self) {
-        if self
-            .document
-            .delete_char_forward(self.view.cursor_y, self.view.cursor_x)
-        {
-            self.view
-                .ensure_cursor_visible(&self.document, self.config.preferences.wrap_mode);
-        }
+        self.erase(Self::move_right);
     }
 
     /// Delete whitespace and the previous word, matching terminal Alt+Backspace/Ctrl+W.
@@ -426,20 +445,18 @@ impl App {
             .iter()
             .rposition(|c| c.is_whitespace())
             .map_or(0, |i| i + 1);
-        self.delete_back_to(word_start);
+        let (line, column) = self.position();
+        self.type_over((line, word_start), (line, column), &[]);
     }
 
     /// Delete from the cursor to the beginning of the current line.
     pub fn delete_to_line_start(&mut self) {
-        self.delete_back_to(0);
+        self.erase(Self::move_to_line_start);
     }
 
-    /// Delete the text between a column of the current line and the cursor.
-    fn delete_back_to(&mut self, column: usize) {
-        let line = self.view.cursor_y;
-        self.document
-            .replace_text((line, column), (line, self.view.cursor_x), &[]);
-        self.move_to((line, column));
+    /// Delete from the cursor to the end of the line.
+    pub fn delete_to_line_end(&mut self) {
+        self.erase(Self::move_to_line_end);
     }
 
     /// Whether a Vim Insert session is running; it is undone as a whole.
@@ -492,14 +509,6 @@ impl App {
         self.view
             .move_to_first_line(&self.document, self.config.preferences.wrap_mode);
         self.set_status("Document cleared; undo or quit without saving to restore it");
-    }
-
-    /// Insert a new line
-    pub fn new_line(&mut self) {
-        let (line, column) = self.position();
-        if let Some(cursor) = self.document.new_line(line, column) {
-            self.move_to(cursor);
-        }
     }
 
     /// Move cursor up
@@ -563,14 +572,6 @@ impl App {
             .move_to_last_line(&self.document, self.config.preferences.wrap_mode);
     }
 
-    /// Delete from the cursor to the end of the line.
-    pub fn delete_to_line_end(&mut self) {
-        let (line, column) = (self.view.cursor_y, self.view.cursor_x);
-        let end = (line, self.document.line_char_len(line));
-        self.document.replace_text((line, column), end, &[]);
-        self.move_to((line, column));
-    }
-
     /// Move to next word start (w in vim)
     pub fn move_word_forward(&mut self) {
         self.view
@@ -592,17 +593,18 @@ impl App {
     /// Join the current line with the next line, inserting a single space when needed.
     pub fn join_with_next_line(&mut self) {
         self.move_to_line_end();
-        let join_col = self.view.cursor_x;
-        self.delete_char_forward();
-
-        let line = self.document.line(self.view.cursor_y).unwrap_or("");
-        let char_before = join_col.checked_sub(1).and_then(|i| line.chars().nth(i));
-        let char_after = line.chars().nth(join_col);
-        let needs_space =
-            char_before.is_some_and(|c| c != ' ') && char_after.is_some_and(|c| c != ' ');
-        if needs_space {
-            self.insert_char(' ');
-        }
+        let end = self.position();
+        let Some(next) = self.document.line(end.0 + 1) else {
+            return;
+        };
+        let apart = |c: Option<char>| c.is_some_and(|c| c != ' ');
+        let line = self.document.line(end.0).unwrap_or("");
+        let space = if apart(line.chars().next_back()) && apart(next.chars().next()) {
+            " "
+        } else {
+            ""
+        };
+        self.type_over(end, (end.0 + 1, 0), &[space.to_string()]);
     }
 
     /// Toggle keybinding mode between Vim and Standard

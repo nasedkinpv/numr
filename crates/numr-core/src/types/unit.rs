@@ -887,7 +887,7 @@ pub fn parse_unit(s: &str) -> Option<CompoundUnit> {
             def.symbol.eq_ignore_ascii_case(s)
                 || def.aliases.iter().any(|a| a.to_lowercase() == lower)
         })
-        .map(|def| def.to_compound_unit())
+        .map(RuntimeUnitDef::to_compound_unit)
 }
 
 /// Get all unit aliases (for syntax highlighting)
@@ -992,11 +992,11 @@ fn format_compound_symbol(left: &str, right: &str, multiply: bool) -> String {
             format!("{}{}", left, format_exponent(2))
         } else {
             // For multiplication of different units, use ·
-            format!("{}·{}", left, right)
+            format!("{left}·{right}")
         }
     } else {
         // For division, use /
-        format!("{}/{}", left, right)
+        format!("{left}/{right}")
     }
 }
 

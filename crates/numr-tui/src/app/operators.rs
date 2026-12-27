@@ -38,13 +38,8 @@ pub(super) struct Register {
 impl App {
     /// Apply an operator to what lies between the cursor and where `motion` leads.
     pub fn operate(&mut self, operator: Operator, motion: fn(&mut App), span: Span) {
-        let view = self.view;
         let cursor = self.position();
-        motion(self);
-        let target = self.position();
-        // A yank must not scroll to the far end of what it copies.
-        self.view = view;
-
+        let target = self.target_of(motion);
         let (mut start, mut end) = (cursor.min(target), cursor.max(target));
         let line_len = |line| self.document.line_char_len(line);
         match span {
@@ -228,20 +223,15 @@ impl App {
             .map(|line| line.chars().filter(|c| !c.is_control()).collect())
             .collect();
         let cursor = self.position();
-        let (start, end, whole_lines) = self.selection().unwrap_or((cursor, cursor, false));
-        if self.selection().is_some() {
+        let selection = self.selection();
+        if selection.is_some() {
             self.mode = InputMode::Normal;
         }
+        let (start, end, whole_lines) = selection.unwrap_or((cursor, cursor, false));
         if whole_lines && lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
-        self.document.replace_text(start, end, &lines);
-        let last_len = lines.last().map_or(0, |line| line.chars().count());
-        self.move_to(if lines.len() > 1 {
-            (start.0 + lines.len() - 1, last_len)
-        } else {
-            (start.0, start.1 + last_len)
-        });
+        self.type_over(start, end, &lines);
     }
 
     /// Put the register before or after the cursor; whole lines go above or below its line.

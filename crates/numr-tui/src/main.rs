@@ -25,10 +25,10 @@ use ratatui::DefaultTerminal;
 use std::io;
 use std::time::Duration;
 
-use app::{App, InputMode, KeybindingMode};
+use app::{App, InputMode};
 use clap::Parser;
 use directories::ProjectDirs;
-use keys::{handle_key, handle_paste, ControlFlow};
+use keys::{handle_key, handle_paste, handle_scroll, ControlFlow};
 use ratatui::layout::Rect;
 use rates::RateFetcher;
 use std::path::PathBuf;
@@ -49,6 +49,29 @@ fn expand_tilde(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(path)
+}
+
+/// Turn off what `TerminalSession::enter` turned on.
+fn disable_features(out: &mut impl io::Write, keyboard_enhancement: bool) -> io::Result<()> {
+    if keyboard_enhancement {
+        execute!(out, PopKeyboardEnhancementFlags)?;
+    }
+    execute!(
+        out,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        SetCursorStyle::DefaultUserShape
+    )
+}
+
+/// Release builds abort on a panic, so nothing is dropped: only this hook, which runs
+/// before Ratatui's own, can give the shell a usable terminal back.
+fn restore_features_on_panic(keyboard_enhancement: bool) {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_features(&mut io::stdout(), keyboard_enhancement);
+        hook(info);
+    }));
 }
 
 /// Ratatui owns raw mode and the alternate screen. This session owns only the
@@ -96,6 +119,7 @@ impl TerminalSession {
             let _ = session.restore();
             return Err(error);
         }
+        restore_features_on_panic(session.keyboard_enhancement);
 
         Ok(session)
     }
@@ -111,19 +135,8 @@ impl TerminalSession {
         self.active = false;
 
         let mut first_error = None;
-        if self.keyboard_enhancement {
-            remember_first_error(
-                execute!(self.terminal.backend_mut(), PopKeyboardEnhancementFlags),
-                &mut first_error,
-            );
-        }
         remember_first_error(
-            execute!(
-                self.terminal.backend_mut(),
-                DisableBracketedPaste,
-                DisableMouseCapture,
-                SetCursorStyle::DefaultUserShape
-            ),
+            disable_features(self.terminal.backend_mut(), self.keyboard_enhancement),
             &mut first_error,
         );
         if let Err(error) = ratatui::try_restore() {
@@ -230,7 +243,8 @@ fn run_app(
         if event::poll(poll_timeout)? {
             needs_redraw = true;
             match event::read()? {
-                Event::Key(key) => {
+                // Windows also reports releases.
+                Event::Key(key) if !key.is_release() => {
                     let terminal_height = terminal.size()?.height;
                     if handle_key(key, app, terminal_height, rate_fetcher) == ControlFlow::Exit {
                         return Ok(());
@@ -243,8 +257,12 @@ fn run_app(
                 }
                 Event::Paste(text) => handle_paste(&text, app),
                 Event::Mouse(mouse) => match mouse.kind {
-                    event::MouseEventKind::ScrollDown => app.move_down(),
-                    event::MouseEventKind::ScrollUp => app.move_up(),
+                    event::MouseEventKind::ScrollDown => {
+                        handle_scroll(1, app, terminal.size()?.height);
+                    }
+                    event::MouseEventKind::ScrollUp => {
+                        handle_scroll(-1, app, terminal.size()?.height);
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -256,16 +274,13 @@ fn run_app(
     }
 }
 
-/// Update cursor style based on current mode
+/// Update cursor style based on current mode; Standard mode always inserts.
 fn update_cursor_style(stdout: &mut io::Stdout, app: &App) -> io::Result<()> {
-    match (app.config.preferences.keybinding_mode, app.mode) {
-        (KeybindingMode::Standard, _) => execute!(stdout, SetCursorStyle::BlinkingBar)?,
-        (KeybindingMode::Vim, InputMode::Normal | InputMode::Visual { .. }) => {
-            execute!(stdout, SetCursorStyle::DefaultUserShape)?
-        }
-        (KeybindingMode::Vim, InputMode::Insert) => execute!(stdout, SetCursorStyle::BlinkingBar)?,
-    }
-    Ok(())
+    let style = match app.mode {
+        InputMode::Insert => SetCursorStyle::BlinkingBar,
+        InputMode::Normal | InputMode::Visual { .. } => SetCursorStyle::DefaultUserShape,
+    };
+    execute!(stdout, style)
 }
 
 #[cfg(test)]

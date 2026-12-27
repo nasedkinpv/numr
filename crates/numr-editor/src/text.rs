@@ -4,8 +4,7 @@
 pub fn char_to_byte_idx(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
-        .map(|(index, _)| index)
-        .unwrap_or(text.len())
+        .map_or(text.len(), |(index, _)| index)
 }
 
 #[cfg(test)]

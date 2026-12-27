@@ -237,6 +237,13 @@ mod tests {
                 },
                 "1\n\n\n",
             ),
+            (
+                |app| {
+                    app.new_line();
+                    app.operate(Operator::Delete, |_| {}, Span::Lines);
+                },
+                "1\n\n2\n\n",
+            ),
             (|app| app.clear_document(), "\n"),
         ] {
             fs::write(&path, "1\n\n2\n").unwrap();

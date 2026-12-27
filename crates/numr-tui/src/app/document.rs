@@ -98,7 +98,7 @@ impl Document {
     }
 
     pub fn line_char_len(&self, index: usize) -> usize {
-        self.line(index).map(char_count).unwrap_or(0)
+        self.line(index).map_or(0, char_count)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -266,71 +266,6 @@ impl Document {
         self.recompute_results();
     }
 
-    pub fn insert_char(&mut self, line: usize, char_col: usize, c: char) -> bool {
-        if line < self.lines.len() {
-            let byte_idx = char_to_byte_idx(&self.lines[line], char_col);
-            self.lines[line].insert(byte_idx, c);
-            self.recalculate();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn delete_char_before(&mut self, line: usize, char_col: usize) -> Option<(usize, usize)> {
-        if char_col > 0 && line < self.lines.len() {
-            let byte_idx = char_to_byte_idx(&self.lines[line], char_col - 1);
-            self.lines[line].remove(byte_idx);
-            self.recalculate();
-            Some((line, char_col - 1))
-        } else if char_col == 0 && line > 0 && line < self.lines.len() {
-            self.transient_line &= line + 1 < self.lines.len();
-            let current_line = self.lines.remove(line);
-            let previous_col = char_count(&self.lines[line - 1]);
-            self.lines[line - 1].push_str(&current_line);
-            self.recalculate();
-            Some((line - 1, previous_col))
-        } else {
-            None
-        }
-    }
-
-    pub fn delete_char_forward(&mut self, line: usize, char_col: usize) -> bool {
-        if line >= self.lines.len() {
-            return false;
-        }
-
-        let line_char_len = char_count(&self.lines[line]);
-        if char_col < line_char_len {
-            let byte_idx = char_to_byte_idx(&self.lines[line], char_col);
-            self.lines[line].remove(byte_idx);
-            self.recalculate();
-            true
-        } else if char_col == line_char_len && line < self.lines.len() - 1 {
-            self.transient_line &= line + 2 < self.lines.len();
-            let next_line = self.lines.remove(line + 1);
-            self.lines[line].push_str(&next_line);
-            self.recalculate();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn new_line(&mut self, line: usize, char_col: usize) -> Option<(usize, usize)> {
-        if line < self.lines.len() {
-            // Splitting the added line in use makes the new last line an ordinary one.
-            self.transient_line &= line + 1 < self.lines.len() || self.lines[line].is_empty();
-            let byte_idx = char_to_byte_idx(&self.lines[line], char_col);
-            let remainder = self.lines[line].split_off(byte_idx);
-            self.lines.insert(line + 1, remainder);
-            self.recalculate();
-            Some((line + 1, 0))
-        } else {
-            None
-        }
-    }
-
     /// The text between two positions, as one string per line it touches.
     pub fn text(&self, start: Position, end: Position) -> Vec<String> {
         let mut lines = self.lines[start.0..=end.0].to_vec();
@@ -362,9 +297,15 @@ impl Document {
 
     /// Replace whole lines; the document always keeps at least one.
     pub fn replace_lines(&mut self, range: std::ops::Range<usize>, lines: &[String]) {
-        // The added line stays one only when it is edited on its own.
-        self.transient_line &=
-            range.end < self.lines.len() || (range.len() == 1 && lines.len() == 1);
+        // The last line stays the added one when it is edited on its own, or when a line
+        // is started on it while it is empty.
+        self.transient_line &= range.end < self.lines.len()
+            || (range.len() == 1
+                && match lines.len() {
+                    0 => false,
+                    1 => true,
+                    _ => self.lines.last().is_some_and(String::is_empty),
+                });
         self.lines.splice(range, lines.iter().cloned());
         if self.lines.is_empty() {
             self.lines.push(String::new());
@@ -608,7 +549,7 @@ mod tests {
 
         let mut document = Document::from_lines(vec!["replacement".into()]);
         document.path = Some(destination.clone());
-        document.insert_char(0, 0, '1');
+        document.replace_text((0, 0), (0, 0), &["1".into()]);
         let error = document.save().unwrap_err();
 
         assert!(!error.to_string().is_empty());
@@ -625,11 +566,11 @@ mod tests {
     fn document_edits_respect_unicode_character_boundaries() {
         let mut document = Document::from_lines(vec!["aé🧮z".into()]);
 
-        assert!(document.insert_char(0, 2, '+'));
+        document.replace_text((0, 2), (0, 2), &["+".into()]);
         assert_eq!(document.line(0), Some("aé+🧮z"));
-        assert_eq!(document.delete_char_before(0, 4), Some((0, 3)));
+        document.replace_text((0, 3), (0, 4), &[]);
         assert_eq!(document.line(0), Some("aé+z"));
-        assert!(!document.delete_char_forward(3, 0));
+        assert_eq!(document.text((0, 1), (0, 3)), ["é+"]);
     }
 
     #[test]

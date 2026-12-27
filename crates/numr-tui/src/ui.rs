@@ -588,10 +588,7 @@ fn build_mode_indicator(app: &App) -> Span<'static> {
             Style::new().fg(Color::Black).bg(bg).bold(),
         )
     } else if app.fetch_status == crate::app::FetchStatus::Fetching {
-        let bg_color = app
-            .fetch_start
-            .map(loading_pulse_color)
-            .unwrap_or(palette::ACCENT);
+        let bg_color = app.fetch_start.map_or(palette::ACCENT, loading_pulse_color);
         Span::styled(
             " LOADING ",
             Style::new().fg(Color::Black).bg(bg_color).bold(),

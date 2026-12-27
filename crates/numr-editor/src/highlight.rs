@@ -74,15 +74,15 @@ static CURRENCY_SYMBOLS: LazyLock<HashSet<char>> = LazyLock::new(|| {
 
 static CURRENCY_WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     Currency::all_aliases()
-        .map(|s| s.to_lowercase())
-        .chain(Currency::all_codes().map(|s| s.to_lowercase()))
+        .map(str::to_lowercase)
+        .chain(Currency::all_codes().map(str::to_lowercase))
         .collect()
 });
 
 static UNIT_WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     all_aliases()
-        .map(|s| s.to_lowercase())
-        .chain(all_symbols().map(|s| s.to_lowercase()))
+        .map(str::to_lowercase)
+        .chain(all_symbols().map(str::to_lowercase))
         .collect()
 });
 
@@ -363,8 +363,7 @@ fn find_assignment_variable(input: &str) -> Option<&str> {
             && var_part
                 .chars()
                 .next()
-                .map(|c| c.is_alphabetic() || c == '_')
-                .unwrap_or(false)
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
             && var_part.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
             return Some(var_part);

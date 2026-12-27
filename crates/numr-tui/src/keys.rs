@@ -50,6 +50,29 @@ pub fn handle_paste(text: &str, app: &mut App) {
     app.end_edit(None);
 }
 
+/// The mouse wheel moves what is on top: the help, the documents list or the cursor.
+pub fn handle_scroll(delta: isize, app: &mut App, terminal_height: u16) {
+    if app.show_quit_confirmation {
+        return;
+    }
+    if let Some(picker) = &app.picker {
+        if picker.mode == PickerMode::Browse {
+            app.picker_move(delta);
+        }
+    } else if app.show_help {
+        let key = if delta > 0 {
+            KeyCode::Down
+        } else {
+            KeyCode::Up
+        };
+        handle_help(key, app, terminal_height);
+    } else if delta > 0 {
+        app.move_down();
+    } else {
+        app.move_up();
+    }
+}
+
 /// The undo step a key of Standard mode may share with the keys before it. In Vim mode
 /// a Normal command or a whole Insert session is one step.
 fn edit_group(key: KeyEvent, app: &App) -> Option<EditGroup> {
@@ -116,13 +139,13 @@ pub(crate) fn quit(app: &mut App) -> ControlFlow {
 
 fn handle_quit_confirmation(key_code: KeyCode, app: &mut App) -> ControlFlow {
     match key_code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => {
+        KeyCode::Char('y' | 'Y') => {
             if save(app) {
                 return ControlFlow::Exit;
             }
             app.show_quit_confirmation = false;
         }
-        KeyCode::Char('n') | KeyCode::Char('N') => return ControlFlow::Exit,
+        KeyCode::Char('n' | 'N') => return ControlFlow::Exit,
         KeyCode::Esc | KeyCode::Char('q') => app.show_quit_confirmation = false,
         _ => {}
     }
@@ -463,7 +486,7 @@ fn handle_vim_motion(key: KeyEvent, app: &mut App) -> bool {
         KeyCode::Char('e') => app.move_word_end(),
         KeyCode::Char('G') => app.move_to_last_line(),
         KeyCode::Char('g') => app.pending = PendingCommand::Go,
-        KeyCode::Char('0') | KeyCode::Char('^') => app.move_to_line_start(),
+        KeyCode::Char('0' | '^') => app.move_to_line_start(),
         KeyCode::Char('$') => app.move_to_line_end(),
         _ => return false,
     }
@@ -954,6 +977,23 @@ mod tests {
         handle_paste("trip\nq", &mut app);
         assert_eq!(app.picker.as_ref().unwrap().field(), "trip");
         assert_eq!(app.lines(), ["1"]);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_what_is_on_top() {
+        let mut app = App::default();
+        app.set_lines_for_test(vec!["1".into(), "2".into(), "3".into()]);
+        handle_scroll(1, &mut app, TERMINAL_HEIGHT);
+        assert_eq!(app.cursor_y(), 1);
+        press(&mut app, "?");
+        handle_scroll(1, &mut app, TERMINAL_HEIGHT);
+        assert_eq!((app.cursor_y(), app.help_scroll), (1, 1));
+        press(&mut app, "?^o");
+        handle_scroll(-1, &mut app, TERMINAL_HEIGHT);
+        assert_eq!(app.cursor_y(), 1);
+        app.close_picker();
+        handle_scroll(-1, &mut app, TERMINAL_HEIGHT);
+        assert_eq!(app.cursor_y(), 0);
     }
 
     #[test]

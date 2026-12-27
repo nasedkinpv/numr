@@ -288,9 +288,7 @@ impl Engine {
     /// Excludes lines that were consumed by continuations
     #[must_use]
     pub fn sum(&self) -> Value {
-        self.try_sum()
-            .map(Value::Number)
-            .unwrap_or_else(Value::Error)
+        self.try_sum().map_or_else(Value::Error, Value::Number)
     }
 
     /// Checked variant of [`Engine::sum`].
