@@ -20,38 +20,40 @@ The TUI supports **Vim** (default) and **Standard** modes. Press `Shift+Tab` to 
 
 #### Normal Mode
 
-| Key | Action |
+| Move | |
 |-----|--------|
-| `i` / `a` | Enter Insert mode at/after cursor |
-| `I` / `A` | Enter Insert mode at line start/end |
-| `o` / `O` | New line below/above and enter Insert mode |
-| `s` | Substitute character (delete and insert) |
-| `C` | Change to end of line |
-| `h` / `j` / `k` / `l` | Move left/down/up/right |
-| `w` / `b` / `e` | Word forward/backward/end |
+| `h` `j` `k` `l`, arrows | Left, down, up, right |
+| `w` / `b` / `e` | Next word / previous word / word end |
 | `0` / `$` | Line start/end |
 | `gg` / `G` | First/last line |
-| `Space` | Move right |
 | `PageUp/Down` | Scroll page |
-| `x` / `X` | Delete char forward/backward |
-| `d` / `c` / `y` + motion | Delete / change / yank (copy) up to where the motion leads: `dw`, `c$`, `yG` |
-| `dd` / `cc` / `yy` or `Y` | Delete / change / yank the line |
-| `D` | Delete to end of line |
-| `p` / `P` | Paste after/before the cursor; whole lines go below/above |
+
+| Edit | |
+|-----|--------|
+| `i` / `a` | Insert before/after the cursor |
+| `I` / `A` | Insert at line start/end |
+| `o` / `O` | New line below/above |
+| `d` / `c` / `y` + a move | Delete / change / copy: `dw`, `c$`, `yG` |
+| `dd` / `cc` / `yy` | The same for the whole line |
+| `D` / `C` / `Y` | Delete / change to the line end, copy the line |
+| `x` / `X` / `s` | Delete the character under / before the cursor, replace it |
+| `p` / `P` | Paste after/before the cursor |
 | `J` | Join lines |
-| `u` / `Ctrl+r` | Undo / redo; a whole Insert session is one step |
-| `W` / `N` / `H` | Toggle wrap/line numbers/header |
-| `M` | Toggle the centered column |
-| `?` / `F1` | Toggle help |
+| `u` / `Ctrl+r` | Undo / redo |
+
+| Other | |
+|-----|--------|
 | `Ctrl+s` | Save |
-| `R` | Refresh rates |
-| `Ctrl+n` | Clear document |
 | `Ctrl+o` | Documents: open, save as, rename, delete |
+| `Ctrl+n` | Clear document |
+| `R` | Refresh rates |
+| `W` / `N` / `H` / `M` | Toggle wrap / line numbers / header / centered column |
+| `?` / `F1` | Help |
 | `F12` | Toggle debug |
 | `Shift+Tab` | Switch to Standard mode |
 | `q` | Quit |
 
-Motions for `d`, `c` and `y`: `w` `b` `e` `h` `l` `0` `^` `$` within the text, `j` `k` `gg` `G` for whole lines. Any other key cancels the command. Everything deleted with `d`, `c`, `x`, `X`, `s`, `D` or `C` can be pasted with `p`, also into another document. This is numr's own buffer, not the system clipboard.
+`p` pastes the last text deleted or copied in Normal mode, also into another document. It does not use the system clipboard.
 
 #### Insert Mode
 
