@@ -1,10 +1,15 @@
 //! Keyboard handling: which key does what in every mode and popup.
 
 use crate::app::{App, EditGroup, InputMode, KeybindingMode, Operator, PendingCommand, Span};
+use crate::config::EscapePair;
 use crate::picker::PickerMode;
 use crate::popups;
 use crate::rates::RateFetcher;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::time::{Duration, Instant};
+
+/// How long the first character of `insert_escape` waits for the second one.
+const ESCAPE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What the event loop does after a key.
 #[derive(Debug, PartialEq, Eq)]
@@ -15,11 +20,15 @@ pub enum ControlFlow {
 
 /// Handle a key and record what it changed, so that it can be undone.
 pub fn handle_key(
-    key: KeyEvent,
+    mut key: KeyEvent,
     app: &mut App,
     terminal_height: u16,
     rate_fetcher: &RateFetcher,
 ) -> ControlFlow {
+    // Older terminals send the same byte for both; the newer keyboard protocol does not.
+    if key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL {
+        key = KeyCode::Esc.into();
+    }
     let group = edit_group(key, app);
     app.begin_edit();
     let flow = dispatch_key(key, app, terminal_height, rate_fetcher);
@@ -348,6 +357,13 @@ fn handle_vim_mode(
             }
             return ControlFlow::Continue;
         }
+        PendingCommand::Escape(typed, second) => {
+            if key.code == KeyCode::Char(second) && typed.elapsed() < ESCAPE_TIMEOUT {
+                app.delete_char();
+                app.mode = InputMode::Normal;
+                return ControlFlow::Continue;
+            }
+        }
     }
 
     match app.mode {
@@ -532,6 +548,11 @@ fn handle_vim_insert_mode(key: KeyEvent, app: &mut App, rate_fetcher: &RateFetch
         app.mode = InputMode::Normal;
     } else if !handle_shared_key(key, app, rate_fetcher) {
         handle_typing(key, app);
+        if let Some(EscapePair(first, second)) = app.config.preferences.insert_escape {
+            if key.code == KeyCode::Char(first) && accepts_text_input(key.modifiers) {
+                app.pending = PendingCommand::Escape(Instant::now(), second);
+            }
+        }
     }
 }
 
@@ -774,6 +795,40 @@ mod tests {
             };
             handle_key(event, app, TERMINAL_HEIGHT, &rate_fetcher);
         }
+    }
+
+    #[test]
+    fn insert_mode_ends_without_the_escape_key() {
+        let mut app = App::default();
+        press(&mut app, "i1jk^[");
+        assert_eq!(
+            (app.lines(), app.mode),
+            (&["1jk".into()][..], InputMode::Normal)
+        );
+
+        app.config.preferences.insert_escape = Some(EscapePair('j', 'k'));
+        for (keys, text, mode) in [
+            ("ccjjk", "j", InputMode::Normal),
+            ("cck", "k", InputMode::Insert),
+            ("\u{1b}ccj1k", "j1k", InputMode::Insert),
+            ("\u{1b}ccjk", "", InputMode::Normal),
+        ] {
+            press(&mut app, keys);
+            assert_eq!(
+                (app.lines(), app.mode),
+                (&[text.into()][..], mode),
+                "{keys:?}"
+            );
+        }
+
+        press(&mut app, "ij");
+        handle_paste("2", &mut app);
+        press(&mut app, "k");
+        assert_eq!(app.lines(), ["j2k"]);
+        press(&mut app, "j");
+        app.pending = PendingCommand::Escape(Instant::now() - ESCAPE_TIMEOUT, 'k');
+        press(&mut app, "k");
+        assert_eq!(app.lines(), ["j2kjk"]);
     }
 
     #[test]

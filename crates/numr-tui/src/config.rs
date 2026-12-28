@@ -58,6 +58,31 @@ pub struct Preferences {
     /// Open a saved document on an empty line after its last calculation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_at_end: bool,
+    /// Two characters that, typed quickly one after the other, leave Vim Insert mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_escape: Option<EscapePair>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct EscapePair(pub char, pub char);
+
+impl TryFrom<String> for EscapePair {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let mut chars = value.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(first), Some(second), None) => Ok(Self(first, second)),
+            _ => Err("insert_escape must be two characters, such as \"jk\""),
+        }
+    }
+}
+
+impl From<EscapePair> for String {
+    fn from(EscapePair(first, second): EscapePair) -> Self {
+        [first, second].iter().collect()
+    }
 }
 
 /// File path configuration
@@ -169,6 +194,18 @@ mod tests {
     }
 
     #[test]
+    fn insert_escape_is_exactly_two_characters() {
+        let parse = |value: &str| {
+            toml::from_str::<Config>(&format!("[preferences]\ninsert_escape = \"{value}\""))
+                .map(|config| config.preferences.insert_escape)
+        };
+        assert_eq!(parse("оа").unwrap(), Some(EscapePair('о', 'а')));
+        for value in ["", "j", "jkl"] {
+            assert!(parse(value).is_err(), "{value:?}");
+        }
+    }
+
+    #[test]
     fn test_serialization_roundtrip() {
         let config = Config {
             preferences: Preferences {
@@ -182,6 +219,7 @@ mod tests {
                 autosave_on_quit: true,
                 delete_without_confirmation: true,
                 open_at_end: true,
+                insert_escape: Some(EscapePair('j', 'k')),
             },
             files: FilesConfig {
                 default_path: Some("~/custom/path.numr".to_string()),

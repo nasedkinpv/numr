@@ -67,6 +67,8 @@ pub enum PendingCommand {
     Operator(Operator),
     /// An operator and `g`
     OperatorGo(Operator),
+    /// The first character of `insert_escape`, typed at this time; the second one ends Insert
+    Escape(Instant, char),
 }
 
 // Re-export KeybindingMode so main.rs can use it

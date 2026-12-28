@@ -353,7 +353,7 @@ fn vim_help_rows() -> Vec<Row<'static>> {
         Row::new(vec!["C", "Change to end of line"]),
         Row::new(vec!["Option+Backspace / Ctrl+w", "Delete previous word"]),
         Row::new(vec!["Cmd+Backspace / Ctrl+u", "Delete to line start"]),
-        Row::new(vec!["Esc", "Back to normal mode"]),
+        Row::new(vec!["Esc / Ctrl+[", "Back to normal mode"]),
         Row::new(vec!["", ""]),
         Row::new(vec!["Editing", ""]).style(Style::new().bold().fg(palette::VARIABLE)),
         Row::new(vec!["x / X", "Delete char fwd/back"]),

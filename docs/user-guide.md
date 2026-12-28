@@ -62,7 +62,7 @@ Copying uses `pbcopy`, `wl-copy`, `xclip` or `xsel`. Over SSH, or without them, 
 
 | Key | Action |
 |-----|--------|
-| `Esc` | Return to Normal mode |
+| `Esc` / `Ctrl+[` | Return to Normal mode |
 | Type | Insert text |
 | `Backspace` / `Delete` | Delete char backward/forward |
 | `Option+Backspace` / `Ctrl+w` | Delete previous word |
@@ -147,6 +147,7 @@ centered = false          # On a terminal wider than 100 columns, center the int
 # autosave_on_quit = true  # Save on quit instead of asking (TUI only)
 # delete_without_confirmation = true  # Delete from the documents popup without asking (TUI only)
 # open_at_end = true       # Open on an empty line after the last calculation (TUI only)
+# insert_escape = "jk"     # Typed within a second, also leaves Vim Insert mode (TUI only)
 
 [files]
 default_path = "~/Documents/calculations.numr"
