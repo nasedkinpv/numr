@@ -107,11 +107,11 @@ keyword_with_target = @{ ("in" | "to") ~ !name_char ~ WHITESPACE+ ~ identifier }
 
 // Currency symbols (single characters)
 // Fiat: $ € £ ¥ ₽ ₪ ₹ ₩ ₴ ₸
-// Crypto: ₿ Ξ ◎ ₮ ₳ Ð Ł
-currency_symbol = { "$" | "€" | "£" | "¥" | "₽" | "₪" | "₹" | "₩" | "₴" | "₸" | "₿" | "Ξ" | "◎" | "₮" | "₳" | "Ð" | "Ł" | "zł" }
+// Crypto: ₿ Ξ ◎ ₮ ₳ Ð Ł Ӿ
+currency_symbol = { "$" | "€" | "£" | "¥" | "₽" | "₪" | "₹" | "₩" | "₴" | "₸" | "₿" | "Ξ" | "◎" | "₮" | "₳" | "Ð" | "Ł" | "Ӿ" | "zł" }
 
 // Symbols made of letters also start ordinary words: "2 złoto" is not "2 zł".
-letter_symbol = _{ "Ξ" | "Ð" | "Ł" | "zł" }
+letter_symbol = _{ "Ξ" | "Ð" | "Ł" | "Ӿ" | "zł" }
 word_from_symbol = @{ letter_symbol ~ name_char }
 
 // -----------------------------------------------------------------------------

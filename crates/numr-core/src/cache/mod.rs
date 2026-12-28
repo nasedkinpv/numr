@@ -340,6 +340,7 @@ impl RateCache {
         self.set_rate(Currency::AVAX, Currency::USD, d("45"));
         self.set_rate(Currency::MATIC, Currency::USD, d("0.55"));
         self.set_rate(Currency::TON, Currency::USD, d("6"));
+        self.set_rate(Currency::XNO, Currency::USD, d("0.22"));
     }
 }
 
