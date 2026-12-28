@@ -9,6 +9,7 @@ mod view;
 
 use crate::config::Config;
 use crate::picker::Picker;
+use crate::recovery::Recovery;
 use numr_core::{refresh::RefreshState, DisplayOptions, FetchConfig};
 use numr_editor::Names;
 use std::io;
@@ -35,6 +36,9 @@ const STATUS_SAVED_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Timeout for general status messages
 const STATUS_TIMEOUT: Duration = Duration::from_millis(3000);
+
+/// At most this much typing is lost when numr is killed.
+const RECOVERY_DELAY: Duration = Duration::from_secs(1);
 
 /// Application state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +97,11 @@ pub struct App {
     pub show_help: bool,
     pub help_scroll: usize,
     pub show_quit_confirmation: bool,
-    load_failed: bool,
+    /// The file could not be read, or the text was recovered: never save it unasked
+    ask_to_save: bool,
+    recovery: Recovery,
+    /// When the copy of the unsaved text is brought up to date
+    recovery_due: Option<Instant>,
     /// Documents popup (Ctrl+O), when open
     pub picker: Option<Picker>,
     /// The document numr started with, pinned first in the popup
@@ -137,15 +145,14 @@ impl App {
         }
 
         if let Some(path) = app.document.path() {
-            if !is_new_file(path) {
-                if app.load().is_err() {
-                    app.load_failed = true;
-                    app.set_status("Load failed");
-                } else {
-                    app.move_to_start_position();
-                }
+            if !is_new_file(path) && app.load().is_err() {
+                app.ask_to_save = true;
+                app.set_status("Load failed");
+                return app;
             }
         }
+        app.recover();
+        app.move_to_start_position();
         app
     }
 
@@ -202,13 +209,14 @@ impl App {
     /// Save lines to the file
     pub fn save(&mut self) -> io::Result<()> {
         self.document.save()?;
-        self.load_failed = false;
+        self.ask_to_save = false;
+        self.update_recovery();
         Ok(())
     }
 
     /// Whether quitting saves a modified document instead of asking.
     pub fn autosave_on_quit(&self) -> bool {
-        self.config.preferences.autosave_on_quit && !self.load_failed
+        self.config.preferences.autosave_on_quit && !self.ask_to_save
     }
 
     /// Write the config after a preference changed
@@ -319,15 +327,69 @@ impl App {
         }
     }
 
+    /// Bring the unsaved text of a numr that did not get to save it back as an edit, so
+    /// that undo returns to the saved text.
+    fn recover(&mut self) {
+        let text = self
+            .document
+            .path()
+            .and_then(|path| self.recovery.find(path))
+            .filter(|text| !text.is_empty() && *text != self.document.contents());
+        if let Some(text) = text {
+            self.document.set_contents(&text);
+            self.document.record_edit(((0, 0), (0, 0)), None);
+            self.ask_to_save = true;
+            self.set_status("Recovered unsaved changes; undo to drop them");
+        }
+        self.update_recovery();
+    }
+
+    /// Something may have changed the text: update its copy in a moment.
+    pub fn schedule_recovery(&mut self) {
+        self.recovery_due
+            .get_or_insert_with(|| Instant::now() + RECOVERY_DELAY);
+    }
+
+    pub fn update_recovery_if_due(&mut self) {
+        if self.recovery_due.is_some_and(|due| due <= Instant::now()) {
+            self.update_recovery();
+        }
+    }
+
+    /// Keep a copy of unsaved text; without unsaved text there is none.
+    pub fn update_recovery(&mut self) {
+        self.recovery_due = None;
+        match self.document.path() {
+            // Without a copy numr still works, so an error here is not worth a message.
+            Some(path) if self.is_dirty() => {
+                let _ = self.recovery.keep(path, self.document.contents());
+            }
+            _ => self.recovery.discard(),
+        }
+    }
+
+    /// The user is done with the text: saved or not, it must not come back.
+    pub fn discard_recovery(&mut self) {
+        self.recovery.discard();
+    }
+
     /// Duration until animation, status expiry or the rates timer can change the next frame.
     pub fn next_wakeup(&self) -> Option<Duration> {
         let animation = self
             .has_active_animation()
             .then_some(Duration::from_millis(80));
-        [animation, self.status_remaining(), self.rates_wakeup()]
-            .into_iter()
-            .flatten()
-            .min()
+        let recovery = self
+            .recovery_due
+            .map(|due| due.saturating_duration_since(Instant::now()));
+        [
+            animation,
+            self.status_remaining(),
+            self.rates_wakeup(),
+            recovery,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Toggle help popup
@@ -696,7 +758,9 @@ impl Default for App {
             show_help: false,
             help_scroll: 0,
             show_quit_confirmation: false,
-            load_failed: false,
+            ask_to_save: false,
+            recovery: Recovery::default(),
+            recovery_due: None,
             picker: None,
             start_path: None,
             config: Config::default(),

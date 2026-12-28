@@ -2,6 +2,7 @@
 
 use super::App;
 use crate::documents::{self, Library, LibraryError};
+use crate::recovery::path_for;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +65,10 @@ impl App {
         self.check_unsaved(unsaved)?;
         self.document.open(path)?;
         // The file that failed to load, if any, is no longer the open one.
-        self.load_failed = false;
+        self.ask_to_save = false;
+        // First drop the copy of the document that was open.
+        self.update_recovery();
+        self.recover();
         self.move_to_start_position();
         Ok(())
     }
@@ -105,7 +109,8 @@ impl App {
         let path = library.write_new(name, self.document.contents().as_bytes())?;
         self.document.path = Some(path.clone());
         self.document.mark_saved();
-        self.load_failed = false;
+        self.ask_to_save = false;
+        self.update_recovery();
         Ok(path)
     }
 
@@ -121,6 +126,9 @@ impl App {
         let renamed = library.rename(path, name)?;
         if open {
             self.document.path = Some(renamed.clone());
+            self.update_recovery();
+        } else if let (Some(from), Some(to)) = (path_for(path), path_for(&renamed)) {
+            let _ = std::fs::rename(from, to);
         }
         Ok(renamed)
     }
@@ -132,6 +140,10 @@ impl App {
             return Err(DocumentError::Open);
         }
         library.delete(path)?;
+        // A later document with this name must not get the unsaved text of this one.
+        if let Some(copy) = path_for(path) {
+            let _ = std::fs::remove_file(copy);
+        }
         Ok(())
     }
 
@@ -156,6 +168,110 @@ mod tests {
     use crate::app::{Operator, Span};
     use crate::config::Config;
     use std::fs;
+
+    #[test]
+    fn unsaved_text_survives_a_crash_and_nothing_else() {
+        let directory = temporary_directory("recovery");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("trip.numr");
+        let copy = path_for(&path).unwrap();
+        fs::write(&path, "1\n").unwrap();
+        for open_at_end in [false, true] {
+            let mut config = Config::default();
+            config.preferences.open_at_end = open_at_end;
+            config.preferences.autosave_on_quit = true;
+            let open = || App::new(Some(path.clone()), config.clone());
+
+            let mut app = open();
+            app.move_to_first_line();
+            app.insert_char('7');
+            app.move_to_last_line();
+            app.move_to_line_end();
+            app.new_line();
+            app.new_line();
+            app.update_recovery();
+            assert!(!open().is_dirty(), "its numr is still running");
+            assert!(copy.exists());
+            let (lines, contents) = (app.lines().to_vec(), app.document.contents());
+            drop(app); // a crash: nothing cleans up
+
+            let mut app = open();
+            assert_eq!(app.lines(), lines);
+            assert_eq!(app.document.contents(), contents);
+            assert!(app.is_dirty() && !app.autosave_on_quit());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "1\n");
+            app.undo();
+            assert!(!app.is_dirty());
+            app.update_recovery();
+            assert!(!copy.exists());
+
+            app.redo();
+            app.update_recovery();
+            assert!(copy.exists());
+            app.discard_recovery();
+            assert!(
+                !copy.exists() && !open().is_dirty(),
+                "the user dropped the changes"
+            );
+        }
+
+        // A document that was never saved is recovered too, and saving ends it.
+        fs::remove_file(&path).unwrap();
+        let mut app = App::new(Some(path.clone()), Config::default());
+        app.insert_char('5');
+        app.update_recovery();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(app);
+        let mut app = App::new(Some(path.clone()), Config::default());
+        assert_eq!(app.lines(), ["5"]);
+        app.save().unwrap();
+        assert!(!copy.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_copy_of_unsaved_text_follows_its_document() {
+        let library = Library::new(temporary_directory("recovery-library"));
+        let mut app = App::default();
+        let crash = |app: &mut App, name: &str| {
+            let path = app
+                .create_document(&library, name, UnsavedChanges::Discard)
+                .unwrap();
+            app.insert_char('5');
+            app.update_recovery();
+            path
+        };
+        let a = crash(&mut app, "a");
+        let renamed = app.rename_document(&library, &a, "b").unwrap();
+        assert!(!path_for(&a).unwrap().exists());
+        assert!(path_for(&renamed).unwrap().exists());
+
+        // Opening another document drops the changes for good.
+        let c = crash(&mut app, "c");
+        assert!(!path_for(&renamed).unwrap().exists());
+
+        // Left behind by a crash: renamed and deleted with a document that is not open.
+        drop(app);
+        let mut app = App::default();
+        let d = app.rename_document(&library, &c, "d").unwrap();
+        app.open_document(d.clone(), UnsavedChanges::Refuse)
+            .unwrap();
+        assert_eq!(app.lines(), ["5"]);
+        drop(app);
+        let mut app = App::default();
+        app.delete_document(&library, &d).unwrap();
+        app.create_document(&library, "d", UnsavedChanges::Refuse)
+            .unwrap();
+        assert_eq!(app.lines(), [""]);
+        fs::remove_dir_all(library.dir()).unwrap();
+    }
 
     #[test]
     fn open_at_end_starts_on_an_empty_last_line_and_keeps_files_unchanged() {

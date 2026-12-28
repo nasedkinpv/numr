@@ -171,6 +171,10 @@ The TUI, `numr-cli`, and the JSON-RPC server all read the `[api]` section (URLs,
 
 By default the TUI asks whether to save when you quit with unsaved changes. Set `[preferences] autosave_on_quit = true` to save the document and quit without the prompt, so the next launch reopens your calculations. If saving fails or the original file could not be loaded, the TUI asks before quitting. As with manual saves, avoid editing the same file in another program at the same time. Clearing the document with `Ctrl+n` and then quitting saves the empty document.
 
+### Recovering unsaved text
+
+While a document has unsaved changes, the TUI keeps a copy of them next to it, updated within a second: `.trip.numr.unsaved` for `trip.numr`. If numr crashes, is killed or loses its terminal, the changes are back when you open the document again. The file itself is not touched until you save: undo returns to the saved text, and numr asks on quit even with `autosave_on_quit`. Saving or discarding the changes removes the copy.
+
 ### Opening at the end
 
 By default the TUI opens a saved document with the cursor on the first line. Set `[preferences] open_at_end = true` to open it on an empty line after the last calculation, ready for the next one. When numr adds that line, one empty line at the end is not written on save, so opening and saving leaves the file unchanged. Blank lines you saved at the end are kept as they are, and when the document already ends with one, the cursor goes there instead of adding another.

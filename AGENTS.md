@@ -9,7 +9,7 @@
 - `numr-web`: Separate Git repository checked out at `numr/numr-web` for a compatible build. It is not a submodule.
 - `numr-desktop`: Separate Git repository with the Tauri desktop shell; it pins `numr-web` as a git submodule and ships AUR/Homebrew packages.
 
-The workspace MSRV is Rust 1.88. Keep native release builds runtime-oriented; the web build entrypoints override optimization to `z` for WASM size.
+The workspace MSRV is Rust 1.89. Keep native release builds runtime-oriented; the web build entrypoints override optimization to `z` for WASM size.
 
 ## Core Interfaces
 

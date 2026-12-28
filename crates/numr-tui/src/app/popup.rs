@@ -125,7 +125,12 @@ impl App {
             Ok(()) => {
                 self.close_picker();
                 let name = self.document_name().unwrap_or("start document").to_string();
-                self.set_status(&format!("Opened {name}"));
+                // A document that was just opened has unsaved changes only if they are recovered.
+                self.set_status(&if self.is_dirty() {
+                    format!("Opened {name}, recovered unsaved changes; undo to drop them")
+                } else {
+                    format!("Opened {name}")
+                });
             }
             Err(DocumentError::Unsaved) => {
                 self.set_picker_mode(PickerMode::Unsaved { then: action });

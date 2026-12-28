@@ -95,7 +95,7 @@ The JSON-RPC parser/validator/dispatcher is independent of stdin/stdout, which k
 
 ### `numr-tui`
 
-`numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui. `keys` maps keys to actions, with the bindings every mode shares in one place, and `rates` runs the background worker, and `clipboard` copies to the system clipboard. Preferences live only in `App::config`. Inside `app`, `document` holds the lines and their results, `view` the cursor and scrolling, `history` undo and redo, `operators` the Vim operators, register, Visual mode and paste, `operations` opens, saves and renames documents, and `popup` drives the documents popup.
+`numr-tui` owns the document buffer, cursor/viewport state, keybindings, configuration, persistence, and terminal lifecycle. The core and editor remain unaware of Ratatui. `keys` maps keys to actions, with the bindings every mode shares in one place, and `rates` runs the background worker, `clipboard` copies to the system clipboard, and `recovery` keeps a locked copy of unsaved text next to its document. Preferences live only in `App::config`. Inside `app`, `document` holds the lines and their results, `view` the cursor and scrolling, `history` undo and redo, `operators` the Vim operators, register, Visual mode and paste, `operations` opens, saves and renames documents, and `popup` drives the documents popup.
 
 Named documents are managed in two layers that know nothing about keys or popups. `documents::Library` lists, creates, renames, and deletes `*.numr` files in one folder; it never overwrites a document (new files are written privately and linked into place, renames link the new name before removing the old one) and leaves the folder unchanged when an operation fails. `App` builds the document operations on top (`open_document`, `create_document`, `save_document_as`, `rename_document`, `delete_document`): operations that replace the open document take `UnsavedChanges::Refuse` or `Discard`, a load error keeps the current document open, and the open document cannot be deleted.
 
@@ -147,7 +147,7 @@ The core decides how rates form conversion paths. Adapters decide when and where
 
 ## Build Boundaries
 
-The workspace MSRV is Rust 1.88. Native release builds use `opt-level = 3`, LTO, one codegen unit, stripping, and aborting panics. Web build entrypoints override the release optimization level to `z`, and `wasm-pack` applies `wasm-opt -Oz`.
+The workspace MSRV is Rust 1.89. Native release builds use `opt-level = 3`, LTO, one codegen unit, stripping, and aborting panics. Web build entrypoints override the release optimization level to `z`, and `wasm-pack` applies `wasm-opt -Oz`.
 
 WASM compatibility is checked explicitly for both crates:
 

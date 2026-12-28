@@ -54,7 +54,7 @@ The desktop app lives in [numr-desktop](https://github.com/nasedkinpv/numr-deskt
 
 ### From source
 
-Requires Rust 1.88 or later. From the repository root:
+Requires Rust 1.89 or later. From the repository root:
 
 ```bash
 # Install the TUI binary

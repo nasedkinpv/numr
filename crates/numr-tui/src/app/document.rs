@@ -294,6 +294,15 @@ impl Document {
         self.recalculate();
     }
 
+    /// Replace the document with what `contents` returned before.
+    pub fn set_contents(&mut self, contents: &str) {
+        let mut lines: Vec<String> = contents.lines().map(String::from).collect();
+        if self.transient_line {
+            lines.push(String::new());
+        }
+        self.replace_lines(0..self.lines.len(), &lines);
+    }
+
     /// Replace the document with one empty line. The file on disk is untouched until the
     /// next save, so quitting without saving still recovers the old contents.
     pub fn clear(&mut self) {

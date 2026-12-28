@@ -9,6 +9,7 @@ mod line_layout;
 mod picker;
 mod popups;
 mod rates;
+mod recovery;
 mod theme;
 mod ui;
 
@@ -189,6 +190,10 @@ fn main() -> io::Result<()> {
     let rate_fetcher = RateFetcher::new();
 
     let run_result = run_app(terminal.terminal_mut(), &mut app, &rate_fetcher);
+    match run_result {
+        Ok(()) => app.discard_recovery(),
+        Err(_) => app.update_recovery(), // the terminal is gone
+    }
     let restore_result = terminal.restore();
     run_result?;
     restore_result
@@ -203,6 +208,7 @@ fn run_app(
     let mut needs_redraw = true;
 
     loop {
+        app.update_recovery_if_due();
         needs_redraw |= app.clear_status_if_expired();
         needs_redraw |= rate_fetcher.try_complete(app);
         if app.rates_refresh_due() {
@@ -225,6 +231,7 @@ fn run_app(
         let poll_timeout = wakeup.unwrap_or(Duration::from_secs(60 * 60));
         if event::poll(poll_timeout)? {
             needs_redraw = true;
+            app.schedule_recovery();
             match event::read()? {
                 // Windows also reports releases.
                 Event::Key(key) if !key.is_release() => {
